@@ -4,7 +4,7 @@ mod store;
 
 use fingerprint::Parts;
 use record::{Event, Evidence, Identity, Provenance, Record, Validity, SCHEMA};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -24,6 +24,14 @@ cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
 
 Failures are never reused. Any doubt means the command runs.";
+
+/// Reports to stderr. `eprintln!` panics when nobody is reading, and a lost
+/// message must never fail the command being wrapped.
+macro_rules! say {
+    ($($part:tt)*) => {
+        let _ = writeln!(io::stderr(), $($part)*);
+    };
+}
 
 #[derive(Default)]
 struct Run {
@@ -157,7 +165,7 @@ fn spawn(run: &Run) -> (i32, u64) {
         // No code means a signal ended it.
         Ok(status) => status.code().unwrap_or(128),
         Err(e) => {
-            eprintln!("cat-tool: cannot start {}: {e}", run.command[0]);
+            say!("cat-tool: cannot start {}: {e}", run.command[0]);
             127
         }
     };
@@ -170,7 +178,7 @@ fn exit(code: i32) -> ExitCode {
 
 /// A run whose result could not be identified or stored still runs.
 fn run_unsaved(run: &Run, why: &io::Error) -> ExitCode {
-    eprintln!(
+    say!(
         "cat-tool: {} unknown: {why}; running without saving",
         run.check
     );
@@ -204,7 +212,7 @@ fn execute(run: &Run) -> ExitCode {
     let (program, inputs, key) = match identify(run, &root) {
         Ok(identity) => identity,
         Err(e) => {
-            eprintln!(
+            say!(
                 "cat-tool: {} unknown: {e}; running without saving",
                 run.check
             );
@@ -236,7 +244,7 @@ fn execute(run: &Run) -> ExitCode {
                 event.decision = "reused".into();
                 event.avoided_ms = record.provenance.duration_ms;
                 event.reason = format!("same command, tools and inputs as {}", describe(record));
-                eprintln!("cat-tool: {} reused: {}", run.check, event.reason);
+                say!("cat-tool: {} reused: {}", run.check, event.reason);
                 log(&store, &event);
                 return ExitCode::SUCCESS;
             }
@@ -244,7 +252,7 @@ fn execute(run: &Run) -> ExitCode {
         },
         None => changed(&store, &run.check, &program, &inputs),
     };
-    eprintln!("cat-tool: {} running: {}", run.check, event.reason);
+    say!("cat-tool: {} running: {}", run.check, event.reason);
     let (code, ran_ms) = spawn(run);
     event.ran_ms = ran_ms;
     if code != 0 {
@@ -255,12 +263,12 @@ fn execute(run: &Run) -> ExitCode {
         event.agreed = run.shadow.then_some(code == 0);
         if code != 0 {
             record.validity = Validity::Invalid;
-            eprintln!(
+            say!(
                 "cat-tool: {} failed on inputs that passed before",
                 run.check
             );
             if let Err(e) = store.write_record(&key, &record) {
-                eprintln!("cat-tool: cannot mark the old result invalid: {e}");
+                say!("cat-tool: cannot mark the old result invalid: {e}");
             }
         }
     }
@@ -269,7 +277,7 @@ fn execute(run: &Run) -> ExitCode {
         .is_some_and(|record| record.validity == Validity::Invalid);
     if code == 0 && !contradicted {
         if let Err(e) = save(run, &store, &root, &key, &program, &inputs, ran_ms) {
-            eprintln!("cat-tool: {} passed, not saved: {e}", run.check);
+            say!("cat-tool: {} passed, not saved: {e}", run.check);
         }
     }
     log(&store, &event);
@@ -278,7 +286,7 @@ fn execute(run: &Run) -> ExitCode {
 
 fn log(store: &Store, event: &Event) {
     if let Err(e) = store.log(event) {
-        eprintln!("cat-tool: cannot write the log: {e}");
+        say!("cat-tool: cannot write the log: {e}");
     }
 }
 

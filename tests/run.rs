@@ -239,6 +239,24 @@ fn why_gives_the_reason_and_states_its_limits() {
 }
 
 #[test]
+fn a_closed_stderr_does_not_fail_the_command() {
+    let repo = Repo::new();
+    for _ in 0..2 {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = repo
+            .tool("a")
+            .args(["run", "check", "--in", "src", "--", "true"])
+            .stderr(writer)
+            .status();
+        assert!(status.unwrap().success());
+    }
+    let stats = repo.tool("a").arg("stats").output().unwrap();
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    assert!(stats.contains("check\t1\t1\t"), "{stats}");
+}
+
+#[test]
 fn a_path_outside_the_folder_is_refused() {
     let repo = Repo::new();
     let done = repo.run("a", &["--out", "../b"], "true");
