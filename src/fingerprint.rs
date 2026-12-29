@@ -60,6 +60,110 @@ pub fn add_path(root: &Path, path: &str, skip: &[String], parts: &mut Parts) -> 
     Ok(())
 }
 
+/// Adds the files a pattern names. `*` matches within one name and `**` any
+/// number of folders. A new file that matches is a change, which listing
+/// today's files would miss. Matching nothing is an error, so a mistyped
+/// pattern runs the command instead of quietly watching nothing.
+pub fn add_pattern(
+    root: &Path,
+    pattern: &str,
+    skip: &[String],
+    parts: &mut Parts,
+) -> io::Result<()> {
+    let names: Vec<&str> = pattern.split('/').collect();
+    let fixed = names
+        .iter()
+        .position(|name| name.contains('*'))
+        .unwrap_or(names.len());
+    let before = parts.len();
+    walk_pattern(
+        root,
+        &names[..fixed].join("/"),
+        &names[fixed..],
+        skip,
+        parts,
+    )?;
+    if parts.len() == before {
+        return Err(io::Error::other(format!("no new file matches {pattern}")));
+    }
+    Ok(())
+}
+
+fn walk_pattern(
+    root: &Path,
+    folder: &str,
+    names: &[&str],
+    skip: &[String],
+    parts: &mut Parts,
+) -> io::Result<()> {
+    let Some((first, rest)) = names.split_first() else {
+        return Ok(());
+    };
+    for entry in fs::read_dir(root.join(folder))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| io::Error::other(format!("a file name in {folder} is not UTF-8")))?;
+        if skip.iter().any(|skipped| skipped == name) {
+            continue;
+        }
+        let path = if folder.is_empty() {
+            name.to_string()
+        } else {
+            format!("{folder}/{name}")
+        };
+        let is_folder = entry.file_type()?.is_dir();
+        if *first == "**" {
+            if is_folder {
+                walk_pattern(root, &path, names, skip, parts)?;
+            }
+            // `**` can also match no folder at all.
+            if let Some((next, after)) = rest.split_first() {
+                step(root, &path, name, is_folder, next, after, skip, parts)?;
+            }
+        } else {
+            step(root, &path, name, is_folder, first, rest, skip, parts)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step(
+    root: &Path,
+    path: &str,
+    name: &str,
+    is_folder: bool,
+    pattern: &str,
+    rest: &[&str],
+    skip: &[String],
+    parts: &mut Parts,
+) -> io::Result<()> {
+    if !name_matches(pattern, name) {
+        return Ok(());
+    }
+    if rest.is_empty() {
+        return add_path(root, path, skip, parts);
+    }
+    if is_folder {
+        return walk_pattern(root, path, rest, skip, parts);
+    }
+    Ok(())
+}
+
+fn name_matches(pattern: &str, name: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(name) = name.strip_prefix(start) else {
+        return false;
+    };
+    (0..=name.len())
+        .filter(|at| name.is_char_boundary(*at))
+        .any(|at| name_matches(rest, &name[at..]))
+}
+
 #[cfg(unix)]
 fn executable(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -86,4 +190,26 @@ pub fn probe(root: &Path, line: &str) -> io::Result<(String, String)> {
     let first = printed.lines().map(str::trim).find(|line| !line.is_empty());
     let first = first.unwrap_or(line).to_string();
     Ok((digest(&[&output.stdout, &output.stderr]), first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_matches;
+
+    #[test]
+    fn a_star_matches_any_run_of_characters_in_one_name() {
+        for (pattern, name, expected) in [
+            ("*.props", "Directory.Build.props", true),
+            ("*.props", ".props", true),
+            ("*.props", "a.props.bak", false),
+            ("Directory.*.props", "Directory.Build.props", true),
+            ("*", "anything", true),
+            ("a*b*c", "a-b-b-c", true),
+            ("a*b*c", "a-c-b", false),
+            (".editorconfig", ".editorconfig", true),
+            (".editorconfig", "x.editorconfig", false),
+        ] {
+            assert_eq!(name_matches(pattern, name), expected, "{pattern} {name}");
+        }
+    }
 }

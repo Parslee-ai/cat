@@ -317,6 +317,35 @@ fn only_the_newest_passes_of_a_check_are_kept() {
 }
 
 #[test]
+fn a_pattern_covers_files_added_later_anywhere_below_it() {
+    let repo = Repo::new();
+    for tree in ["a", "b"] {
+        fs::create_dir_all(repo.at(tree).join("api/one/obj")).unwrap();
+        fs::write(repo.at(tree).join("api/one/x.props"), "x").unwrap();
+        fs::write(repo.at(tree).join("api/one/code.cs"), tree).unwrap();
+    }
+    let options = ["--in", "api/**/*.props", "--skip", "obj"];
+    repo.run("a", &options, "true");
+    // code.cs differs, but nothing named it.
+    assert!(said(&repo.run("b", &options, "true")).contains("reused"));
+
+    fs::write(repo.at("b/api/one/obj/made.props"), "x").unwrap();
+    assert!(said(&repo.run("b", &options, "true")).contains("reused"));
+
+    fs::write(repo.at("b/api/top.props"), "suppress").unwrap();
+    let added = repo.run("b", &options, "true");
+    assert!(
+        said(&added).contains("api/top.props changed"),
+        "{}",
+        said(&added)
+    );
+    assert_eq!(repo.runs(), 2);
+
+    let typo = repo.run("b", &["--in", "api/**/*.prosp"], "true");
+    assert!(said(&typo).contains("without saving"), "{}", said(&typo));
+}
+
+#[test]
 fn a_skipped_name_is_left_out_and_stated_as_a_limit() {
     let repo = Repo::new();
     let script = "mkdir -p src/deep/cache && pwd > src/deep/cache/x";

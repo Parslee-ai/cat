@@ -17,6 +17,7 @@ Remembers what a command established, for every checkout with the same inputs.
 cat-tool run <check> --in <path>... [options] -- <command>...
     Reuses an earlier pass with the same inputs, or runs the command.
     --in <path>      file or folder the command reads
+                     or a quoted pattern: '*' in one name, '**' for folders
     --skip <name>    generated files to leave out of --in folders, e.g. __pycache__
     --out <path>     file or folder it writes, put back on reuse
     --env <name>     variable it reads (don't name secrets)
@@ -164,7 +165,12 @@ fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
         inputs.insert(format!("${name}"), value);
     }
     for path in &run.inputs {
-        fingerprint::add_path(root, path.trim_end_matches('/'), &run.skip, &mut inputs)?;
+        let path = path.trim_end_matches('/');
+        if path.contains('*') {
+            fingerprint::add_pattern(root, path, &run.skip, &mut inputs)?;
+        } else {
+            fingerprint::add_path(root, path, &run.skip, &mut inputs)?;
+        }
     }
     let key = fingerprint::digest(&[
         run.check.as_bytes(),
