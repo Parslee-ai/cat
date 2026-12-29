@@ -1,3 +1,5 @@
+<img src="assets/cat-logo.png" alt="CAT logo: a four-sided glass ribbon loop" width="128">
+
 # CAT: Common Agent Toolchain
 
 When many people and agents change one codebase, they keep paying to establish
