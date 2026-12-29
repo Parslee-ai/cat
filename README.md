@@ -28,6 +28,23 @@ nothing in the project it runs in.
   it relies on.
 - **Measures itself.** `stats` reports what was run, reused and avoided.
 
+## What the whole machine is doing
+
+Each project can limit its own work, but no project sees the others. When many
+agents each do something reasonable, the machine can still be asked for too much.
+`cat-tool load` shows processor use by repository, adding up all its worktrees:
+
+```sh
+cat-tool load
+cat-tool load 30 --json
+```
+
+It only reads, and needs no setup. A process belongs to the repository its folder
+is in, or the folder of whatever started it. Compiler servers and apps started
+elsewhere are shown together, because nothing says which project they work for. Work
+by processes too short to be seen is shown as `unknown`, taken from the system's
+own total.
+
 ## What a result means
 
 Results are `supported`, not `verified`. CAT knows only the inputs it was told

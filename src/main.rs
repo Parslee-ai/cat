@@ -1,4 +1,5 @@
 mod fingerprint;
+mod load;
 mod record;
 mod store;
 
@@ -8,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::Store;
 
 const USAGE: &str = "\
@@ -25,6 +26,8 @@ cat-tool run <check> --in <path>... [options] -- <command>...
     --shadow         always run, and compare with what would have been reused
 cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
+cat-tool load [seconds]  Processor use by repository, across the whole machine
+                       (5 seconds by default), as text or with --json
 
 Failures are never reused. Any doubt means the command runs.";
 
@@ -54,6 +57,7 @@ fn main() -> ExitCode {
         Some("run") => parse(&args[1..]).map(|run| execute(&run)),
         Some("why") => why(&args[1..]),
         Some("stats") => stats(),
+        Some("load") => load(&args[1..]),
         _ => Err(USAGE.to_string()),
     };
     result.unwrap_or_else(|message| {
@@ -506,6 +510,62 @@ fn stats() -> Result<ExitCode, String> {
             minutes(&|event| event.ran_ms),
             minutes(&|event| event.avoided_ms),
         );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn load(args: &[String]) -> Result<ExitCode, String> {
+    let mut seconds = 5;
+    let mut json = false;
+    for arg in args {
+        match arg.parse() {
+            Ok(value @ 1..=600) => seconds = value,
+            _ if arg == "--json" => json = true,
+            _ => return Err(format!("load takes 1 to 600 seconds, or --json\n\n{USAGE}")),
+        }
+    }
+    let load = load::measure(Duration::from_secs(seconds)).map_err(|e| e.to_string())?;
+    if json {
+        println!("{:#}", serde_json::json!(load));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut rows: Vec<(&str, &load::Use)> = load
+        .repositories
+        .iter()
+        .map(|(name, used)| (name.as_str(), used))
+        .collect();
+    rows.sort_by(|a, b| b.1.cores.total_cmp(&a.1.cores));
+    rows.push(("not in a repository", &load.elsewhere));
+    let seen: f64 = rows.iter().map(|(_, used)| used.cores).sum();
+    println!(
+        "{:.1} of {} cores in use, over {seconds} s",
+        load.in_use.unwrap_or(seen),
+        load.cores
+    );
+    println!("cores\tworktrees\trepository\tmostly");
+    for (name, used) in rows {
+        let mut programs: Vec<(&String, &f64)> = used.programs.iter().collect();
+        programs.sort_by(|a, b| b.1.total_cmp(a.1));
+        let programs: Vec<&str> = programs
+            .iter()
+            .take(3)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        println!(
+            "{:.1}\t{}\t{name}\t{}",
+            used.cores,
+            used.worktrees.len(),
+            programs.join(", ")
+        );
+    }
+    match load.in_use {
+        Some(in_use) => println!(
+            "{:.1}\t-\tunknown\tprocesses too short to be seen",
+            (in_use - seen).max(0.0)
+        ),
+        None => {
+            println!("The system's own count could not be read, so short processes are missing.")
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

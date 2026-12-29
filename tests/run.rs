@@ -394,3 +394,25 @@ fn a_path_outside_the_folder_is_refused() {
     assert_eq!(done.status.code(), Some(2));
     assert_eq!(repo.runs(), 0);
 }
+
+#[test]
+fn load_finds_work_started_in_a_worktree_and_names_its_repository() {
+    let repo = Repo::new();
+    let mut busy = Command::new("sh")
+        .args(["-c", "while :; do :; done"])
+        .current_dir(repo.at("b/src"))
+        .spawn()
+        .unwrap();
+    let output = repo.tool("a").args(["load", "2", "--json"]).output();
+    busy.kill().unwrap();
+    busy.wait().unwrap();
+    let output = output.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let load: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let main = fs::canonicalize(repo.at("a")).unwrap();
+    let tree = fs::canonicalize(repo.at("b")).unwrap();
+    let used = &load["repositories"][main.to_str().unwrap()];
+    let trees = serde_json::json!([tree.to_str().unwrap()]);
+    assert_eq!(used["worktrees"], trees, "{load:#}");
+    assert!(used["cores"].as_f64().unwrap() > 0.0, "{load:#}");
+}
