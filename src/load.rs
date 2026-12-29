@@ -29,8 +29,8 @@ pub struct Use {
 pub struct Load {
     pub cores: usize,
     pub sampled_seconds: f64,
-    /// By the system's own count. What the rows below don't add up to was used
-    /// by processes too short to be seen.
+    /// By the system's own count. What the rows below don't add up to
+    /// could not be matched to a process.
     pub in_use: Option<f64>,
     pub repositories: BTreeMap<String, Use>,
     /// Compiler servers, apps and anything else not started inside a repository.

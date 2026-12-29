@@ -560,7 +560,7 @@ fn load(args: &[String]) -> Result<ExitCode, String> {
     }
     match load.in_use {
         Some(in_use) => println!(
-            "{:.1}\t-\tunknown\tprocesses too short to be seen",
+            "{:.1}\t-\tunknown\tnot matched to a process",
             (in_use - seen).max(0.0)
         ),
         None => {

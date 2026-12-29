@@ -41,9 +41,9 @@ cat-tool load 30 --json
 
 It only reads, and needs no setup. A process belongs to the repository its folder
 is in, or the folder of whatever started it. Compiler servers and apps started
-elsewhere are shown together, because nothing says which project they work for. Work
-by processes too short to be seen is shown as `unknown`, taken from the system's
-own total.
+elsewhere are shown together, because nothing says which project they work for. Use
+that CAT can't match to a process is shown as `unknown`, taken from the system's
+own total. Commands too short to be listed are the likeliest cause.
 
 ## What a result means
 
