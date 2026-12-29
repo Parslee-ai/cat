@@ -48,6 +48,9 @@ differ in every checkout and prevent reuse. Leave them out with `--skip <name>`.
 CAT then lists that name as a limit of the result. It doesn't skip Git-ignored
 files by itself, because an ignored file can still be a real input.
 
+Some checks search a whole tree for certain files. Name those with a quoted
+pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
+
 ## Limits today
 
 - Results stay on one machine, in `~/.cache/cat-tool` (or `CAT_STORE`).
