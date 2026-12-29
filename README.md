@@ -49,5 +49,6 @@ files by itself, because an ignored file can still be a real input.
 ## Limits today
 
 - Results stay on one machine, in `~/.cache/cat-tool` (or `CAT_STORE`).
-- Nothing is deleted automatically. Removing that folder is always safe.
+- CAT keeps the five newest passes of each check. Removing the folder is always
+  safe.
 - Inputs and outputs must be inside the folder the command runs in.

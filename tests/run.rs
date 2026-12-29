@@ -301,6 +301,22 @@ fn json_is_one_result_in_the_published_format() {
 }
 
 #[test]
+fn only_the_newest_passes_of_a_check_are_kept() {
+    let repo = Repo::new();
+    for n in 0..7 {
+        fs::write(repo.at("a/src/x"), n.to_string()).unwrap();
+        repo.run("a", &["--out", "out"], BUILD);
+    }
+    assert_eq!(repo.runs(), 7);
+    for (input, runs) in [("6", 7), ("2", 7), ("0", 8)] {
+        fs::write(repo.at("a/src/x"), input).unwrap();
+        repo.run("a", &["--out", "out"], BUILD);
+        assert_eq!(repo.runs(), runs, "input {input}");
+        assert_eq!(fs::read_to_string(repo.at("a/out/lib")).unwrap(), input);
+    }
+}
+
+#[test]
 fn a_skipped_name_is_left_out_and_stated_as_a_limit() {
     let repo = Repo::new();
     let script = "mkdir -p src/deep/cache && pwd > src/deep/cache/x";

@@ -1,11 +1,14 @@
 //! Results on disk, one folder per repository.
 
 use crate::fingerprint::digest;
-use crate::record::{Event, Record, SCHEMA};
+use crate::record::{Event, Record, Validity, SCHEMA};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+/// Passes kept for each check. Older ones are deleted when a new one is saved.
+const KEEP: usize = 5;
 
 pub struct Store {
     root: PathBuf,
@@ -63,7 +66,28 @@ impl Store {
         for file in record.outputs.keys() {
             copy(&root.join(file), &dir.join("outputs").join(file))?;
         }
-        self.write_record(key, record)
+        self.write_record(key, record)?;
+        self.prune(&record.check)
+    }
+
+    /// Safe beside a reader: a reuse that loses its files runs the command.
+    fn prune(&self, check: &str) -> io::Result<()> {
+        let mut saved = Vec::new();
+        for entry in fs::read_dir(self.root.join("results"))?.flatten() {
+            let record = entry.file_name().to_str().and_then(|key| self.get(key));
+            if let Some(record) = record.filter(|record| record.check == check) {
+                // An invalid one says "never reuse", which outlives its age.
+                if record.validity == Validity::Valid {
+                    saved.push((record.provenance.recorded_at_ms, entry.path()));
+                }
+            }
+        }
+        saved.sort();
+        let extra = saved.len().saturating_sub(KEEP);
+        for (_, path) in &saved[..extra] {
+            fs::remove_dir_all(path)?;
+        }
+        Ok(())
     }
 
     pub fn write_record(&self, key: &str, record: &Record) -> io::Result<()> {
