@@ -157,6 +157,32 @@ fn a_failure_keeps_its_exit_code_and_is_never_reused() {
 }
 
 #[test]
+fn a_pass_after_a_failure_on_the_same_inputs_is_not_reused() {
+    let repo = Repo::new();
+    // Fails once, then passes: what a flaky test looks like.
+    let script = "test -e \"$LOG.again\" || { touch \"$LOG.again\"; exit 1; }";
+    assert!(!repo.run("a", &[], script).status.success());
+    let second = repo.run("a", &[], script);
+    assert!(second.status.success());
+    assert!(said(&second).contains("not saved"), "{}", said(&second));
+    repo.run("b", &[], script);
+    assert_eq!(repo.runs(), 3);
+    let stats = repo.tool("a").arg("stats").output().unwrap();
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    assert!(stats.contains("check\t3\t0\t0\t1\t"), "{stats}");
+}
+
+#[test]
+fn a_killed_run_is_not_a_failure_of_its_inputs() {
+    let repo = Repo::new();
+    let script = "test -e \"$LOG.again\" || { touch \"$LOG.again\"; kill -9 $$; }";
+    assert!(!repo.run("a", &[], script).status.success());
+    assert!(repo.run("a", &[], script).status.success());
+    assert!(said(&repo.run("b", &[], script)).contains("reused"));
+    assert_eq!(repo.runs(), 2);
+}
+
+#[test]
 fn an_input_edited_during_the_run_is_not_saved() {
     let repo = Repo::new();
     let first = repo.run("a", &[], "echo edited > src/x");
@@ -222,7 +248,7 @@ fn shadow_always_runs_and_a_contradiction_ends_reuse() {
 
     let stats = repo.tool("a").arg("stats").output().unwrap();
     let stats = String::from_utf8(stats.stdout).unwrap();
-    assert!(stats.contains("check\t5\t0\t0\t1\t1\t"), "{stats}");
+    assert!(stats.contains("check\t5\t0\t0\t1\t1\t1\t"), "{stats}");
 }
 
 #[test]
@@ -236,6 +262,66 @@ fn why_gives_the_reason_and_states_its_limits() {
     assert!(text.contains("the pass in a"), "{text}");
     assert!(text.contains("supported"), "{text}");
     assert!(text.contains("not detected"), "{text}");
+}
+
+#[test]
+fn json_is_one_result_in_the_published_format() {
+    let repo = Repo::new();
+    let options = ["--tool", "echo tool 1.2"];
+    repo.run("a", &options, "true");
+    repo.run("b", &options, "true");
+    let why = || {
+        let output = repo.tool("b").args(["why", "check", "--json"]).output();
+        serde_json::from_slice::<serde_json::Value>(&output.unwrap().stdout).unwrap()
+    };
+    let value = why();
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["check"], "check");
+    assert_eq!(value["status"], "pass");
+    assert_eq!(value["decision"], "reused");
+    assert_eq!(value["evidence"]["class"], "supported");
+    assert_eq!(value["validity"], "valid");
+    assert_eq!(value["authority"], "informational");
+    assert_eq!(value["toolchain"], "tool 1.2");
+    assert!(value["identity"]["program"].is_string());
+    assert!(value["provenance"]["worktree"]
+        .as_str()
+        .unwrap()
+        .ends_with("/a"));
+    assert!(value["reason"].as_str().unwrap().contains("the pass in a"));
+    assert!(value["limits"].is_array());
+
+    // A failure has no saved record, and an older pass must not stand in for it.
+    fs::write(repo.at("b/src/x"), "two").unwrap();
+    repo.run("b", &options, "exit 1");
+    let value = why();
+    assert_eq!(value["status"], "fail");
+    assert_eq!(value["validity"], "unknown");
+    assert!(value["evidence"].is_null());
+}
+
+#[test]
+fn a_skipped_name_is_left_out_and_stated_as_a_limit() {
+    let repo = Repo::new();
+    let script = "mkdir -p src/deep/cache && pwd > src/deep/cache/x";
+    for tree in ["a", "b"] {
+        fs::create_dir_all(repo.at(tree).join("src/deep")).unwrap();
+    }
+    let options = ["--skip", "cache"];
+    let first = repo.run("a", &options, script);
+    assert!(!said(&first).contains("not saved"), "{}", said(&first));
+    repo.run("b", &options, script);
+    assert_eq!(repo.runs(), 1);
+
+    let output = repo.tool("b").args(["why", "check"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("changes in cache are ignored"), "{text}");
+
+    // Without the option the same files count.
+    repo.run("b", &[], "true");
+    fs::write(repo.at("b/src/deep/cache"), "x").unwrap();
+    repo.run("b", &[], "true");
+    assert_eq!(repo.runs(), 3);
 }
 
 #[test]

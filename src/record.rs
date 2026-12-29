@@ -46,6 +46,8 @@ pub struct Record {
     pub validity: Validity,
     pub authority: String,
     pub identity: Identity,
+    /// What the tools said they were.
+    pub toolchain: String,
     pub provenance: Provenance,
     pub limits: Vec<String>,
     /// Digest of each dependency, so a later miss can name what changed.
@@ -60,6 +62,8 @@ pub struct Event {
     pub schema: u32,
     pub at_ms: u64,
     pub check: String,
+    /// Names the exact inputs. Empty when they could not be identified.
+    pub key: String,
     pub worktree: String,
     /// `ran` or `reused`.
     pub decision: String,

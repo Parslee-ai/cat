@@ -32,14 +32,19 @@ Results are `supported`, not `verified`. CAT knows only the inputs it was told
 about. It doesn't detect an undeclared file, network call, clock or random value.
 
 Start with `--shadow`: the command always runs, and CAT compares the outcome with
-what it would have reused. If the same inputs both pass and fail, CAT never
-reuses that result.
+what it would have reused. If the same inputs both pass and fail, in either
+order, CAT never reuses that result, and `stats` counts it as mixed.
 
 Any doubt means the command runs: a missing input, a failed version check, a
 damaged output, or an input edited during the run. Failures are never reused.
 
 A reuse doesn't replay the command's printed output, because output can hold
 credentials.
+
+Files that a command generates inside its own inputs, such as `__pycache__`,
+differ in every checkout and prevent reuse. Leave them out with `--skip <name>`.
+CAT then lists that name as a limit of the result. It doesn't skip Git-ignored
+files by itself, because an ignored file can still be a real input.
 
 ## Limits today
 

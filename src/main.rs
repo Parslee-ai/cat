@@ -4,6 +4,7 @@ mod store;
 
 use fingerprint::Parts;
 use record::{Event, Evidence, Identity, Provenance, Record, Validity, SCHEMA};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -16,6 +17,7 @@ Remembers what a command established, for every checkout with the same inputs.
 cat-tool run <check> --in <path>... [options] -- <command>...
     Reuses an earlier pass with the same inputs, or runs the command.
     --in <path>      file or folder the command reads
+    --skip <name>    generated files to leave out of --in folders, e.g. __pycache__
     --out <path>     file or folder it writes, put back on reuse
     --env <name>     variable it reads (don't name secrets)
     --tool <command> prints the version of a tool it uses, e.g. \"rustc -vV\"
@@ -37,6 +39,7 @@ macro_rules! say {
 struct Run {
     check: String,
     inputs: Vec<String>,
+    skip: Vec<String>,
     outputs: Vec<String>,
     env: Vec<String>,
     tools: Vec<String>,
@@ -67,6 +70,7 @@ fn parse(args: &[String]) -> Result<Run, String> {
     while let Some(arg) = rest.next() {
         let list = match arg.as_str() {
             "--in" => &mut run.inputs,
+            "--skip" => &mut run.skip,
             "--out" => &mut run.outputs,
             "--env" => &mut run.env,
             "--tool" => &mut run.tools,
@@ -121,8 +125,15 @@ fn now() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
-/// Returns the program parts, the input parts and the key over both.
-fn identify(run: &Run, root: &Path) -> io::Result<(Parts, Parts, String)> {
+struct Identified {
+    program: Parts,
+    inputs: Parts,
+    toolchain: String,
+    /// Over the check, the program and the inputs.
+    key: String,
+}
+
+fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
     let mut program = Parts::new();
     let words: Vec<&[u8]> = run.command.iter().map(|word| word.as_bytes()).collect();
     program.insert("command".into(), fingerprint::digest(&words));
@@ -134,8 +145,15 @@ fn identify(run: &Run, root: &Path) -> io::Result<(Parts, Parts, String)> {
     );
     let outputs: Vec<&[u8]> = run.outputs.iter().map(|path| path.as_bytes()).collect();
     program.insert("outputs".into(), fingerprint::digest(&outputs));
+    if !run.skip.is_empty() {
+        let skip: Vec<&[u8]> = run.skip.iter().map(|name| name.as_bytes()).collect();
+        program.insert("skipped names".into(), fingerprint::digest(&skip));
+    }
+    let mut toolchain = Vec::new();
     for tool in &run.tools {
-        program.insert(format!("tool `{tool}`"), fingerprint::probe(root, tool)?);
+        let (digest, version) = fingerprint::probe(root, tool)?;
+        program.insert(format!("tool `{tool}`"), digest);
+        toolchain.push(version);
     }
     let mut inputs = Parts::new();
     for name in &run.env {
@@ -146,30 +164,45 @@ fn identify(run: &Run, root: &Path) -> io::Result<(Parts, Parts, String)> {
         inputs.insert(format!("${name}"), value);
     }
     for path in &run.inputs {
-        fingerprint::add_path(root, path.trim_end_matches('/'), &mut inputs)?;
+        fingerprint::add_path(root, path.trim_end_matches('/'), &run.skip, &mut inputs)?;
     }
     let key = fingerprint::digest(&[
         run.check.as_bytes(),
         fingerprint::combine(&program).as_bytes(),
         fingerprint::combine(&inputs).as_bytes(),
     ]);
-    Ok((program, inputs, key))
+    Ok(Identified {
+        program,
+        inputs,
+        toolchain: toolchain.join("; "),
+        key,
+    })
 }
 
-fn spawn(run: &Run) -> (i32, u64) {
+struct Ran {
+    code: i32,
+    /// `pass`, `fail`, or `unknown` when it never started or was killed: that
+    /// says nothing about the inputs.
+    status: &'static str,
+    ms: u64,
+}
+
+fn spawn(run: &Run) -> Ran {
     let start = Instant::now();
-    let code = match Command::new(&run.command[0])
+    let result = Command::new(&run.command[0])
         .args(&run.command[1..])
-        .status()
-    {
-        // No code means a signal ended it.
-        Ok(status) => status.code().unwrap_or(128),
+        .status();
+    let (code, status) = match result.map(|status| status.code()) {
+        Ok(Some(0)) => (0, "pass"),
+        Ok(Some(code)) => (code, "fail"),
+        Ok(None) => (128, "unknown"),
         Err(e) => {
             say!("cat-tool: cannot start {}: {e}", run.command[0]);
-            127
+            (127, "unknown")
         }
     };
-    (code, start.elapsed().as_millis() as u64)
+    let ms = start.elapsed().as_millis() as u64;
+    Ran { code, status, ms }
 }
 
 fn exit(code: i32) -> ExitCode {
@@ -182,7 +215,7 @@ fn run_unsaved(run: &Run, why: &io::Error) -> ExitCode {
         "cat-tool: {} unknown: {why}; running without saving",
         run.check
     );
-    exit(spawn(run).0)
+    exit(spawn(run).code)
 }
 
 fn execute(run: &Run) -> ExitCode {
@@ -198,6 +231,7 @@ fn execute(run: &Run) -> ExitCode {
         schema: SCHEMA,
         at_ms: now(),
         check: run.check.clone(),
+        key: String::new(),
         worktree: worktree(),
         decision: "ran".into(),
         status: "pass".into(),
@@ -209,33 +243,40 @@ fn execute(run: &Run) -> ExitCode {
         agreed: None,
         unknown: false,
     };
-    let (program, inputs, key) = match identify(run, &root) {
+    let found = match identify(run, &root) {
         Ok(identity) => identity,
         Err(e) => {
             say!(
                 "cat-tool: {} unknown: {e}; running without saving",
                 run.check
             );
-            let (code, ran_ms) = spawn(run);
+            let ran = spawn(run);
             event.unknown = true;
             event.reason = format!("its inputs could not be read: {e}");
-            event.ran_ms = ran_ms;
-            if code != 0 {
-                event.status = "fail".into();
-            }
+            event.ran_ms = ran.ms;
+            event.status = ran.status.into();
             log(&store, &event);
-            return exit(code);
+            return exit(ran.code);
         }
     };
+    let key = found.key.clone();
     let asked = Instant::now();
     let _lock = match store.lock(&key) {
         Ok(lock) => lock,
         Err(e) => return run_unsaved(run, &e),
     };
     event.waited_ms = asked.elapsed().as_millis() as u64;
+    event.key.clone_from(&key);
     let stored = store.get(&key);
+    let failed_before = store
+        .events()
+        .iter()
+        .any(|event| event.key == key && event.status == "fail");
+    let mixed = stored
+        .as_ref()
+        .is_some_and(|record| failed_before || record.validity == Validity::Invalid);
     event.reason = match &stored {
-        Some(record) if record.validity == Validity::Invalid => {
+        Some(_) if mixed => {
             "these inputs have both passed and failed, so they are never reused".into()
         }
         Some(record) if run.shadow => format!("shadow: {} would be reused", describe(record)),
@@ -250,38 +291,40 @@ fn execute(run: &Run) -> ExitCode {
             }
             Err(e) => format!("the stored result cannot be used: {e}"),
         },
-        None => changed(&store, &run.check, &program, &inputs),
+        None if failed_before => "these inputs failed before".into(),
+        None => changed(&store, &run.check, &found.program, &found.inputs),
     };
     say!("cat-tool: {} running: {}", run.check, event.reason);
-    let (code, ran_ms) = spawn(run);
-    event.ran_ms = ran_ms;
-    if code != 0 {
-        event.status = "fail".into();
-    }
-    let trusted = stored.filter(|record| record.validity == Validity::Valid);
-    if let Some(mut record) = trusted {
-        event.agreed = run.shadow.then_some(code == 0);
-        if code != 0 {
-            record.validity = Validity::Invalid;
+    let ran = spawn(run);
+    event.ran_ms = ran.ms;
+    event.status = ran.status.into();
+    if let Some(mut record) = stored.filter(|_| !mixed) {
+        if ran.status != "unknown" {
+            event.agreed = run.shadow.then_some(ran.status == "pass");
+        }
+        if ran.status == "fail" {
             say!(
                 "cat-tool: {} failed on inputs that passed before",
                 run.check
             );
+            record.validity = Validity::Invalid;
             if let Err(e) = store.write_record(&key, &record) {
                 say!("cat-tool: cannot mark the old result invalid: {e}");
             }
         }
     }
-    let contradicted = store
-        .get(&key)
-        .is_some_and(|record| record.validity == Validity::Invalid);
-    if code == 0 && !contradicted {
-        if let Err(e) = save(run, &store, &root, &key, &program, &inputs, ran_ms) {
+    if ran.status == "pass" && failed_before {
+        say!(
+            "cat-tool: {} passed on inputs that failed before, so it is not saved",
+            run.check
+        );
+    } else if ran.status == "pass" && !mixed {
+        if let Err(e) = save(run, &store, &root, found, ran.ms) {
             say!("cat-tool: {} passed, not saved: {e}", run.check);
         }
     }
     log(&store, &event);
-    exit(code)
+    exit(ran.code)
 }
 
 fn log(store: &Store, event: &Event) {
@@ -294,16 +337,17 @@ fn save(
     run: &Run,
     store: &Store,
     root: &Path,
-    key: &str,
-    program: &Parts,
-    inputs: &Parts,
+    found: Identified,
     duration_ms: u64,
 ) -> io::Result<()> {
-    if identify(run, root)?.2 != key {
+    if identify(run, root)?.key != found.key {
         return Err(io::Error::other("an input changed while it ran"));
     }
-    let mut parts = program.clone();
-    parts.extend(inputs.clone());
+    let mut limits =
+        vec!["undeclared files, network, clock and randomness are not detected".to_string()];
+    if !run.skip.is_empty() {
+        limits.push(format!("changes in {} are ignored", run.skip.join(", ")));
+    }
     let record = Record {
         schema: SCHEMA,
         check: run.check.clone(),
@@ -315,9 +359,10 @@ fn save(
         validity: Validity::Valid,
         authority: "informational".into(),
         identity: Identity {
-            program: fingerprint::combine(program),
-            inputs: fingerprint::combine(inputs),
+            program: fingerprint::combine(&found.program),
+            inputs: fingerprint::combine(&found.inputs),
         },
+        toolchain: found.toolchain,
         provenance: Provenance {
             revision: git(&["rev-parse", "HEAD"]).unwrap_or_default(),
             worktree: worktree(),
@@ -325,11 +370,11 @@ fn save(
             duration_ms,
             command: run.command.clone(),
         },
-        limits: vec!["undeclared files, network, clock and randomness are not detected".into()],
-        parts,
+        limits,
+        parts: found.program.into_iter().chain(found.inputs).collect(),
         outputs: store::outputs(root, &run.outputs)?,
     };
-    store.put(key, root, &record)
+    store.put(&found.key, root, &record)
 }
 
 /// Names what differs from the newest result of this check.
@@ -391,10 +436,9 @@ fn why(args: &[String]) -> Result<ExitCode, String> {
         .find(|event| event.worktree == here)
         .or_else(|| own.next())
         .ok_or(format!("{check}: nothing is on record"))?;
-    let record = store.latest(check);
+    let record = store.get(&last.key);
     if json {
-        let value = serde_json::json!({ "last": last, "record": record });
-        println!("{value:#}");
+        println!("{:#}", result(last, record.as_ref()));
         return Ok(ExitCode::SUCCESS);
     }
     println!("{check} {}: {}", last.decision, last.status);
@@ -411,24 +455,46 @@ fn why(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// One result in the published format: the decision, and the record it rests on.
+/// Without a saved record CAT cannot say what the run established.
+fn result(last: &Event, record: Option<&Record>) -> serde_json::Value {
+    let mut value = record.map_or_else(
+        || serde_json::json!({ "schema": SCHEMA, "check": last.check, "validity": "unknown" }),
+        |record| serde_json::json!(record),
+    );
+    value["status"] = last.status.as_str().into();
+    value["decision"] = last.decision.as_str().into();
+    value["reason"] = last.reason.as_str().into();
+    value
+}
+
 fn stats() -> Result<ExitCode, String> {
     let store = open_store().map_err(|e| e.to_string())?;
     let events = store.events();
     let mut checks: Vec<&str> = events.iter().map(|event| event.check.as_str()).collect();
     checks.sort_unstable();
     checks.dedup();
-    println!("check\tran\treused\tunknown\tshadow agreed\tshadow disagreed\tminutes run\tminutes avoided");
+    println!("check\tran\treused\tunknown\tmixed\tshadow agreed\tshadow disagreed\tminutes run\tminutes avoided");
     for check in checks {
         let own: Vec<&Event> = events.iter().filter(|event| event.check == check).collect();
         let count = |test: &dyn Fn(&Event) -> bool| own.iter().filter(|event| test(event)).count();
         let minutes = |get: &dyn Fn(&Event) -> u64| {
             own.iter().map(|event| get(event)).sum::<u64>() as f64 / 60_000.0
         };
+        // Inputs that both passed and failed: a flaky check or an undeclared input.
+        let keys = |status: &str| -> BTreeSet<&str> {
+            own.iter()
+                .filter(|event| event.status == status && !event.unknown)
+                .map(|event| event.key.as_str())
+                .collect()
+        };
+        let mixed: Vec<&str> = keys("pass").intersection(&keys("fail")).copied().collect();
         println!(
-            "{check}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}",
+            "{check}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}",
             count(&|event| event.decision == "ran"),
             count(&|event| event.decision == "reused"),
             count(&|event| event.unknown),
+            mixed.len(),
             count(&|event| event.agreed == Some(true)),
             count(&|event| event.agreed == Some(false)),
             minutes(&|event| event.ran_ms),
