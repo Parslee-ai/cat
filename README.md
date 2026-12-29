@@ -1,0 +1,48 @@
+# CAT: Common Agent Toolchain
+
+When many people and agents change one codebase, they keep paying to establish
+the same facts. CAT gives a repository a memory of what has been established, so
+the next checkout, person or agent can start from it.
+
+This is the first piece: run a command once for each set of inputs, and let every
+worktree of the repository use the result. `cat-tool` is a placeholder name.
+
+```sh
+cat-tool run lint --in src --in lint.toml --tool "lint --version" -- lint src
+cat-tool why lint
+cat-tool stats
+```
+
+It works with any command, language or agent, needs no server, and changes
+nothing in the project it runs in.
+
+## What it does
+
+- **Reuses a pass** when the command, declared files, variables and tool versions
+  are identical, and puts declared outputs back.
+- **Does work once** when several worktrees ask at the same moment: the others
+  wait, then reuse.
+- **Explains itself.** A run names the input that changed. A reuse names the pass
+  it relies on.
+- **Measures itself.** `stats` reports what was run, reused and avoided.
+
+## What a result means
+
+Results are `supported`, not `verified`. CAT knows only the inputs it was told
+about. It doesn't detect an undeclared file, network call, clock or random value.
+
+Start with `--shadow`: the command always runs, and CAT compares the outcome with
+what it would have reused. If the same inputs both pass and fail, CAT never
+reuses that result.
+
+Any doubt means the command runs: a missing input, a failed version check, a
+damaged output, or an input edited during the run. Failures are never reused.
+
+A reuse doesn't replay the command's printed output, because output can hold
+credentials.
+
+## Limits today
+
+- Results stay on one machine, in `~/.cache/cat-tool` (or `CAT_STORE`).
+- Nothing is deleted automatically. Removing that folder is always safe.
+- Inputs and outputs must be inside the folder the command runs in.

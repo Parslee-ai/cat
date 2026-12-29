@@ -1,0 +1,247 @@
+//! Runs the built tool in real Git worktrees. The command under test appends to
+//! a log outside the repository, so the log counts how often it really ran.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+struct Repo {
+    root: PathBuf,
+}
+
+impl Repo {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "cat-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        );
+        let root = std::env::temp_dir().join(name);
+        fs::create_dir_all(root.join("a/src")).unwrap();
+        let repo = Self { root };
+        fs::write(repo.at("a/src/x"), "one").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "t",
+            ],
+            &["worktree", "add", "-q", "../b"],
+        ] {
+            let done = Command::new("git")
+                .args(args)
+                .current_dir(repo.at("a"))
+                .status();
+            assert!(done.unwrap().success(), "git {args:?}");
+        }
+        repo
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    fn tool(&self, tree: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cat-tool"));
+        command
+            .current_dir(self.at(tree))
+            .env("CAT_STORE", self.at("store"))
+            .env("LOG", self.at("log"));
+        command
+    }
+
+    fn run(&self, tree: &str, options: &[&str], script: &str) -> Output {
+        let script = format!("echo ran >> \"$LOG\"; {script}");
+        self.tool(tree)
+            .args(["run", "check", "--in", "src"])
+            .args(options)
+            .args(["--", "sh", "-c", &script])
+            .output()
+            .unwrap()
+    }
+
+    fn runs(&self) -> usize {
+        fs::read_to_string(self.at("log")).map_or(0, |log| log.lines().count())
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+const BUILD: &str = "mkdir -p out && cp src/x out/lib";
+
+#[test]
+fn another_worktree_reuses_the_pass_and_gets_its_outputs() {
+    let repo = Repo::new();
+    assert!(repo.run("a", &["--out", "out"], BUILD).status.success());
+    let second = repo.run("b", &["--out", "out"], BUILD);
+    assert!(second.status.success());
+    assert!(said(&second).contains("reused"), "{}", said(&second));
+    assert_eq!(repo.runs(), 1);
+    assert_eq!(fs::read_to_string(repo.at("b/out/lib")).unwrap(), "one");
+}
+
+#[test]
+fn two_worktrees_at_the_same_moment_do_the_work_once() {
+    let repo = Repo::new();
+    std::thread::scope(|scope| {
+        for tree in ["a", "b"] {
+            let repo = &repo;
+            scope.spawn(move || {
+                let done = repo.run(tree, &["--out", "out"], &format!("sleep 1; {BUILD}"));
+                assert!(done.status.success());
+            });
+        }
+    });
+    assert_eq!(repo.runs(), 1);
+}
+
+#[test]
+fn a_changed_file_variable_or_tool_runs_again_and_is_named() {
+    let repo = Repo::new();
+    let options = ["--env", "MODE", "--tool", "cat ../version"];
+    fs::write(repo.at("version"), "1").unwrap();
+    repo.run("a", &options, "true");
+    repo.run("b", &options, "true");
+    assert_eq!(repo.runs(), 1);
+
+    fs::write(repo.at("version"), "2").unwrap();
+    let tool = repo.run("b", &options, "true");
+    assert!(said(&tool).contains("cat ../version"), "{}", said(&tool));
+
+    fs::write(repo.at("b/src/x"), "two").unwrap();
+    let file = repo.run("b", &options, "true");
+    assert!(said(&file).contains("src/x changed"), "{}", said(&file));
+
+    let output = repo
+        .tool("b")
+        .env("MODE", "fast")
+        .args([
+            "run",
+            "check",
+            "--in",
+            "src",
+            "--env",
+            "MODE",
+            "--tool",
+            "cat ../version",
+        ])
+        .args(["--", "sh", "-c", "echo ran >> \"$LOG\"; true"])
+        .output()
+        .unwrap();
+    assert!(said(&output).contains("$MODE changed"), "{}", said(&output));
+    assert_eq!(repo.runs(), 4);
+}
+
+#[test]
+fn a_failure_keeps_its_exit_code_and_is_never_reused() {
+    let repo = Repo::new();
+    assert_eq!(repo.run("a", &[], "exit 7").status.code(), Some(7));
+    assert_eq!(repo.run("a", &[], "exit 7").status.code(), Some(7));
+    assert_eq!(repo.runs(), 2);
+}
+
+#[test]
+fn an_input_edited_during_the_run_is_not_saved() {
+    let repo = Repo::new();
+    let first = repo.run("a", &[], "echo edited > src/x");
+    assert!(said(&first).contains("not saved"), "{}", said(&first));
+    repo.run("b", &[], "echo edited > src/x");
+    assert_eq!(repo.runs(), 2);
+}
+
+#[test]
+fn doubt_runs_the_command_without_saving() {
+    let repo = Repo::new();
+    for _ in 0..2 {
+        let done = repo.run("a", &["--in", "missing"], "true");
+        assert!(done.status.success());
+        assert!(said(&done).contains("without saving"), "{}", said(&done));
+    }
+    assert_eq!(repo.runs(), 2);
+    let stats = repo.tool("a").arg("stats").output().unwrap();
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    assert!(stats.contains("check\t2\t0\t2\t"), "{stats}");
+}
+
+#[test]
+fn a_damaged_stored_output_is_not_put_back() {
+    let repo = Repo::new();
+    repo.run("a", &["--out", "out"], BUILD);
+    damage(&repo.at("store"));
+    let second = repo.run("b", &["--out", "out"], BUILD);
+    assert!(said(&second).contains("damaged"), "{}", said(&second));
+    assert_eq!(repo.runs(), 2);
+    assert_eq!(fs::read_to_string(repo.at("b/out/lib")).unwrap(), "one");
+}
+
+fn damage(folder: &Path) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            damage(&path);
+        } else if path.ends_with("out/lib") {
+            fs::write(path, "bad").unwrap();
+        }
+    }
+}
+
+#[test]
+fn shadow_always_runs_and_a_contradiction_ends_reuse() {
+    let repo = Repo::new();
+    let script = "test ! -e \"$LOG.broken\"";
+    repo.run("a", &["--shadow"], script);
+    repo.run("b", &["--shadow"], script);
+    assert_eq!(repo.runs(), 2);
+
+    // An input nobody declared: exactly what shadow mode is for.
+    fs::write(repo.at("log.broken"), "").unwrap();
+    let third = repo.run("b", &["--shadow"], script);
+    assert!(!third.status.success());
+    fs::remove_file(repo.at("log.broken")).unwrap();
+
+    let after = repo.run("a", &[], script);
+    assert!(said(&after).contains("never reused"), "{}", said(&after));
+    repo.run("a", &[], script);
+    assert_eq!(repo.runs(), 5);
+
+    let stats = repo.tool("a").arg("stats").output().unwrap();
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    assert!(stats.contains("check\t5\t0\t0\t1\t1\t"), "{stats}");
+}
+
+#[test]
+fn why_gives_the_reason_and_states_its_limits() {
+    let repo = Repo::new();
+    repo.run("a", &[], "true");
+    repo.run("b", &[], "true");
+    let output = repo.tool("b").args(["why", "check"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("check reused: pass"), "{text}");
+    assert!(text.contains("the pass in a"), "{text}");
+    assert!(text.contains("supported"), "{text}");
+    assert!(text.contains("not detected"), "{text}");
+}
+
+#[test]
+fn a_path_outside_the_folder_is_refused() {
+    let repo = Repo::new();
+    let done = repo.run("a", &["--out", "../b"], "true");
+    assert_eq!(done.status.code(), Some(2));
+    assert_eq!(repo.runs(), 0);
+}

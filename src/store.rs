@@ -1,0 +1,163 @@
+//! Results on disk, one folder per repository.
+
+use crate::fingerprint::digest;
+use crate::record::{Event, Record, SCHEMA};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    /// Scoped to one repository: its worktrees share results, others see none.
+    pub fn open(scope: &str) -> io::Result<Self> {
+        let base = match std::env::var_os("CAT_STORE") {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+                PathBuf::from(home.ok_or_else(|| io::Error::other("no home folder"))?)
+                    .join(".cache/cat-tool")
+            }
+        };
+        let root = base.join(&digest(&[scope.as_bytes()])[..16]);
+        fs::create_dir_all(root.join("results"))?;
+        fs::create_dir_all(root.join("locks"))?;
+        Ok(Self { root })
+    }
+
+    /// Held for the length of a run, so the same work is never done twice at
+    /// once. The operating system releases it if the holder dies.
+    pub fn lock(&self, key: &str) -> io::Result<File> {
+        let lock = self.append(&format!("locks/{key}"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    fn append(&self, name: &str) -> io::Result<File> {
+        File::options()
+            .create(true)
+            .append(true)
+            .open(self.root.join(name))
+    }
+
+    fn dir(&self, key: &str) -> PathBuf {
+        self.root.join("results").join(key)
+    }
+
+    /// A record that cannot be read or has another schema is no record.
+    pub fn get(&self, key: &str) -> Option<Record> {
+        let bytes = fs::read(self.dir(key).join("record.json")).ok()?;
+        let record: Record = serde_json::from_slice(&bytes).ok()?;
+        (record.schema == SCHEMA).then_some(record)
+    }
+
+    /// The outputs go in first and the record last, so a record always has them.
+    pub fn put(&self, key: &str, root: &Path, record: &Record) -> io::Result<()> {
+        let dir = self.dir(key);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        for file in record.outputs.keys() {
+            copy(&root.join(file), &dir.join("outputs").join(file))?;
+        }
+        self.write_record(key, record)
+    }
+
+    pub fn write_record(&self, key: &str, record: &Record) -> io::Result<()> {
+        let dir = self.dir(key);
+        fs::create_dir_all(&dir)?;
+        let new = dir.join("record.new");
+        fs::write(&new, serde_json::to_vec_pretty(record)?)?;
+        fs::rename(new, dir.join("record.json"))
+    }
+
+    /// Checks every stored output before touching the checkout.
+    pub fn restore(&self, key: &str, root: &Path, record: &Record) -> io::Result<()> {
+        let stored = self.dir(key).join("outputs");
+        for (file, expected) in &record.outputs {
+            if file_digest(&stored.join(file))? != *expected {
+                return Err(io::Error::other(format!("stored output {file} is damaged")));
+            }
+        }
+        for (file, expected) in &record.outputs {
+            let target = root.join(file);
+            // An output already in place keeps its time, so nothing downstream rebuilds.
+            if file_digest(&target).is_ok_and(|found| found == *expected) {
+                continue;
+            }
+            copy(&stored.join(file), &target)?;
+        }
+        Ok(())
+    }
+
+    pub fn log(&self, event: &Event) -> io::Result<()> {
+        let mut line = serde_json::to_vec(event)?;
+        line.push(b'\n');
+        self.append("events.jsonl")?.write_all(&line)
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        let text = fs::read_to_string(self.root.join("events.jsonl")).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// The newest record of a check, whatever its inputs were.
+    pub fn latest(&self, check: &str) -> Option<Record> {
+        let entries = fs::read_dir(self.root.join("results")).ok()?;
+        entries
+            .flatten()
+            .filter_map(|entry| self.get(entry.file_name().to_str()?))
+            .filter(|record| record.check == check)
+            .max_by_key(|record| record.provenance.recorded_at_ms)
+    }
+}
+
+pub fn file_digest(path: &Path) -> io::Result<String> {
+    Ok(digest(&[&fs::read(path)?]))
+}
+
+/// Every file under the declared outputs. A declared output must exist.
+pub fn outputs(root: &Path, declared: &[String]) -> io::Result<BTreeMap<String, String>> {
+    fn walk(root: &Path, path: &str, found: &mut BTreeMap<String, String>) -> io::Result<()> {
+        let full = root.join(path);
+        let meta = fs::symlink_metadata(&full)
+            .map_err(|e| io::Error::new(e.kind(), format!("output {path}: {e}")))?;
+        if meta.is_dir() {
+            for entry in fs::read_dir(&full)? {
+                let name = entry?.file_name();
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| io::Error::other(format!("a name in {path} is not UTF-8")))?;
+                walk(root, &format!("{path}/{name}"), found)?;
+            }
+        } else if meta.is_file() {
+            found.insert(path.into(), file_digest(&full)?);
+        } else {
+            return Err(io::Error::other(format!("output {path} is a link")));
+        }
+        Ok(())
+    }
+    let mut found = BTreeMap::new();
+    for path in declared {
+        walk(root, path, &mut found)?;
+    }
+    Ok(found)
+}
+
+/// Replaces the file in one step. On macOS this shares the blocks on disk.
+fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    let parent = to
+        .parent()
+        .ok_or_else(|| io::Error::other("no parent folder"))?;
+    fs::create_dir_all(parent)?;
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".cat-{}", std::process::id()));
+    let new = parent.join(name);
+    fs::copy(from, &new)?;
+    fs::rename(new, to)
+}
