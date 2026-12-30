@@ -225,33 +225,30 @@ impl Seen {
     /// A pattern replaces a list of files only where the command read most of
     /// what the pattern names. Any other new file changes the folder's names.
     fn entry(&self, top: &Path, name: &str, command: &[String]) -> io::Result<String> {
-        let parent = |path: &str| path.rsplit_once('/').map(|(folder, _)| folder.to_string());
-        let mut names = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         let mut inputs = BTreeSet::new();
         let mut left = self.files.clone();
-        let mut whole: Option<String> = None;
         for folder in &self.folders {
-            if whole.as_ref().is_some_and(|top| folder.starts_with(top)) {
+            let covered = names.iter().any(|name| {
+                let above = name.strip_suffix("/**");
+                above.is_some_and(|above| {
+                    folder
+                        .strip_prefix(above)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                })
+            });
+            if covered {
                 continue;
             }
-            let inside = format!("{folder}/");
             // Naming more than it listed is safe, and shorter to read.
             let (all, listed) = self.below(top, folder)?;
-            let deep = listed * 2 > all;
-            if deep {
-                whole = Some(inside.clone());
-            }
-            names.push(if deep {
-                format!("{folder}/**")
-            } else {
-                folder.clone()
-            });
-            let place = if deep {
+            let place = if listed * 2 > all {
                 format!("{folder}/**")
             } else {
                 folder.clone()
             };
             shorten(top, &place, &mut left, &mut inputs)?;
+            names.push(place);
         }
         // Git or a search can choose files without listing a folder here.
         for depth in [1, 2] {
