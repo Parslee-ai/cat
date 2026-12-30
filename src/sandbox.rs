@@ -159,6 +159,25 @@ struct Seen {
 }
 
 impl Seen {
+    /// Whether it listed every folder below this one. `None`: there are none.
+    fn listed_below(&self, top: &Path, folder: &str) -> io::Result<Option<bool>> {
+        let mut any = None;
+        for entry in std::fs::read_dir(top.join(folder))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !entry.file_type()?.is_dir() || name == SKIP || name == ".git" {
+                continue;
+            }
+            let path = format!("{folder}/{name}");
+            if !self.folders.contains(&path) || self.listed_below(top, &path)? == Some(false) {
+                return Ok(Some(false));
+            }
+            any = Some(true);
+        }
+        Ok(any)
+    }
+
     /// A pattern replaces a list of files only where the command read most of
     /// what the pattern names. Any other new file changes the folder's names.
     fn entry(&self, top: &Path, name: &str, command: &[String]) -> io::Result<String> {
@@ -166,11 +185,17 @@ impl Seen {
         let mut names = Vec::new();
         let mut inputs = BTreeSet::new();
         let mut left = self.files.clone();
-        let highest =
-            |folder: &&String| !parent(folder).is_some_and(|parent| self.folders.contains(&parent));
-        for folder in self.folders.iter().filter(highest) {
+        let mut whole: Option<String> = None;
+        for folder in &self.folders {
+            if whole.as_ref().is_some_and(|top| folder.starts_with(top)) {
+                continue;
+            }
             let inside = format!("{folder}/");
-            let deep = self.folders.iter().any(|other| other.starts_with(&inside));
+            // `/**` only when it listed every folder below this one.
+            let deep = self.listed_below(top, folder)?.unwrap_or(false);
+            if deep {
+                whole = Some(inside.clone());
+            }
             names.push(if deep {
                 format!("{folder}/**")
             } else {
@@ -246,6 +271,8 @@ fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<(ExitCo
         let status = Command::new(TOOL)
             .args(["-p", &rules])
             .args(command)
+            // Standard output is for the answer.
+            .stdout(io::stderr())
             .status()?;
         mark(folder, &seen, "after")?;
         Ok::<_, io::Error>(status)
