@@ -45,6 +45,13 @@ impl Repo {
         repo
     }
 
+    /// The same, with `a` on a branch named `main` whatever Git's default is.
+    fn on_main() -> Self {
+        let repo = Self::new();
+        git_in(&repo, "a", &["branch", "-q", "-M", "main"]);
+        repo
+    }
+
     fn at(&self, path: &str) -> PathBuf {
         self.root.join(path)
     }
@@ -415,4 +422,116 @@ fn load_finds_work_started_in_a_worktree_and_names_its_repository() {
     let trees = serde_json::json!([tree.to_str().unwrap()]);
     assert_eq!(used["worktrees"], trees, "{load:#}");
     assert!(used["cores"].as_f64().unwrap() > 0.0, "{load:#}");
+}
+
+fn check(repo: &Repo, tree: &str, args: &[&str]) -> (bool, String) {
+    let output = repo.tool(tree).arg("check").args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    (output.status.success(), text + &said(&output))
+}
+
+/// Two checks with different inputs. `lint` fails while `src/x` says "bad".
+fn declare(repo: &Repo) {
+    fs::write(repo.at("a/docs"), "text").unwrap();
+    let file = r#"
+[check.lint]
+run = 'echo lint >> "$LOG"; ! grep bad src/x'
+in = ["src"]
+[check.docs]
+run = 'echo docs >> "$LOG"; test -s docs'
+in = ["docs"]
+"#;
+    fs::write(repo.at("a/cat.toml"), file).unwrap();
+    commit(repo, "a");
+    git_in(repo, "b", &["reset", "-q", "--hard", "main"]);
+}
+
+fn git_in(repo: &Repo, tree: &str, args: &[&str]) {
+    let done = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(repo.at(tree))
+        .status();
+    assert!(done.unwrap().success(), "git {args:?}");
+}
+
+fn commit(repo: &Repo, tree: &str) {
+    git_in(repo, tree, &["add", "."]);
+    git_in(repo, tree, &["commit", "-qm", "t"]);
+}
+
+#[test]
+fn check_runs_only_what_a_change_can_affect_in_any_checkout() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    let (passed, text) = check(&repo, "a", &[]);
+    assert!(passed, "{text}");
+    assert_eq!(repo.runs(), 2);
+    let (passed, text) = check(&repo, "b", &[]);
+    assert!(passed && text.contains("ran 0, reused 2"), "{text}");
+    fs::write(repo.at("b/docs"), "more").unwrap();
+    let (passed, text) = check(&repo, "b", &[]);
+    assert!(passed && text.contains("ran 1, reused 1"), "{text}");
+    assert_eq!(repo.runs(), 3);
+    let (_, text) = check(&repo, "b", &["--shadow", "lint"]);
+    assert!(text.contains("ran 1, reused 0"), "{text}");
+    assert_eq!(repo.runs(), 4);
+}
+
+#[test]
+fn one_failure_fails_the_whole_and_the_rest_still_run() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    fs::write(repo.at("a/src/x"), "bad").unwrap();
+    let (passed, text) = check(&repo, "a", &[]);
+    assert!(!passed && text.contains("failed: lint"), "{text}");
+    assert!(text.contains("pass  ran    docs"), "{text}");
+    assert!(
+        text.contains("changed since") && text.contains("src/x"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_failure_on_main_is_not_blamed_on_the_checkout_that_meets_it() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    fs::write(repo.at("a/src/x"), "bad").unwrap();
+    commit(&repo, "a");
+    git_in(&repo, "b", &["reset", "-q", "--hard", "main"]);
+    fs::write(repo.at("b/docs"), "mine").unwrap();
+    let (passed, text) = check(&repo, "b", &["lint"]);
+    assert!(!passed && text.contains("not in your change"), "{text}");
+    let (_, text) = check(&repo, "a", &["lint"]);
+    assert!(text.contains("also failed in 1 other checkout"), "{text}");
+    fs::remove_file(repo.at("b/src/x")).unwrap();
+    fs::write(repo.at("b/src/y"), "bad").unwrap();
+    fs::remove_file(repo.at("b/src/y")).unwrap();
+    fs::write(
+        repo.at("b/cat.toml"),
+        "[check.lint]\nrun = 'false'\nin = ['src']\n",
+    )
+    .unwrap();
+    let (_, text) = check(&repo, "b", &["lint"]);
+    assert!(
+        !text.contains("not in your change"),
+        "deleted input: {text}"
+    );
+}
+
+#[test]
+fn a_mistake_in_the_file_is_an_error_and_never_a_pass() {
+    let repo = Repo::on_main();
+    for (file, expected) in [
+        ("[check.a]\nrun = 'true'\n", "missing field `in`"),
+        ("[check.a]\nrun = 'true'\nin = ['src']\nouts = []\n", "outs"),
+        ("[check]\n", "declares no checks"),
+    ] {
+        fs::write(repo.at("a/cat.toml"), file).unwrap();
+        let (passed, text) = check(&repo, "a", &[]);
+        assert!(!passed && text.contains(expected), "{expected}: {text}");
+    }
+    declare(&repo);
+    let (passed, text) = check(&repo, "a", &["nope"]);
+    assert!(!passed && text.contains("no check named nope"), "{text}");
 }

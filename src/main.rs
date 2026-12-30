@@ -1,3 +1,5 @@
+mod blame;
+mod check;
 mod fingerprint;
 mod load;
 mod record;
@@ -24,6 +26,11 @@ cat-tool run <check> --in <path>... [options] -- <command>...
     --env <name>     variable it reads (don't name secrets)
     --tool <command> prints the version of a tool it uses, e.g. \"rustc -vV\"
     --shadow         always run, and compare with what would have been reused
+cat-tool check [name]...  Runs the checks declared in cat.toml, side by side,
+                       reusing each pass whose inputs are unchanged
+    --jobs <n>       how many at once (4 by default)
+    --shadow         run them all, and compare with what would have been reused
+    --list           print them and run nothing
 cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
 cat-tool load [seconds]  Processor use by repository, across the whole machine
@@ -55,6 +62,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("run") => parse(&args[1..]).map(|run| execute(&run)),
+        Some("check") => check::command(&args[1..]),
         Some("why") => why(&args[1..]),
         Some("stats") => stats(),
         Some("load") => load(&args[1..]),
@@ -278,8 +286,8 @@ fn execute(run: &Run) -> ExitCode {
     event.waited_ms = asked.elapsed().as_millis() as u64;
     event.key.clone_from(&key);
     let stored = store.get(&key);
-    let failed_before = store
-        .events()
+    let events = store.events();
+    let failed_before = events
         .iter()
         .any(|event| event.key == key && event.status == "fail");
     let mixed = stored
@@ -308,6 +316,11 @@ fn execute(run: &Run) -> ExitCode {
     let ran = spawn(run);
     event.ran_ms = ran.ms;
     event.status = ran.status.into();
+    if ran.status == "fail" {
+        for fact in blame::explain(&found.inputs, &run.inputs, &key, &events) {
+            say!("cat-tool: {} failed: {fact}", run.check);
+        }
+    }
     if let Some(mut record) = stored.filter(|_| !mixed) {
         if ran.status != "unknown" {
             event.agreed = run.shadow.then_some(ran.status == "pass");

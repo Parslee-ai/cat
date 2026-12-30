@@ -8,7 +8,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// Passes kept for each check. Older ones are deleted when a new one is saved.
+/// Outputs can be large. A bare pass is small, and many branches need theirs.
 const KEEP: usize = 5;
+const KEEP_BARE: usize = 50;
 
 pub struct Store {
     root: PathBuf,
@@ -67,25 +69,41 @@ impl Store {
             copy(&root.join(file), &dir.join("outputs").join(file))?;
         }
         self.write_record(key, record)?;
-        self.prune(&record.check)
+        self.prune(record)
+    }
+
+    /// Keys of a check's saved passes, oldest first. The log names them, so
+    /// other checks' results need not be read.
+    fn saved(&self, check: &str) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for event in self.events() {
+            if event.check == check && event.decision == "ran" && event.status == "pass" {
+                keys.retain(|key| *key != event.key);
+                keys.push(event.key);
+            }
+        }
+        keys.retain(|key| !key.is_empty() && self.dir(key).join("record.json").exists());
+        keys
     }
 
     /// Safe beside a reader: a reuse that loses its files runs the command.
-    fn prune(&self, check: &str) -> io::Result<()> {
-        let mut saved = Vec::new();
-        for entry in fs::read_dir(self.root.join("results"))?.flatten() {
-            let record = entry.file_name().to_str().and_then(|key| self.get(key));
-            if let Some(record) = record.filter(|record| record.check == check) {
-                // An invalid one says "never reuse", which outlives its age.
-                if record.validity == Validity::Valid {
-                    saved.push((record.provenance.recorded_at_ms, entry.path()));
-                }
+    /// The pass just saved is not in the log yet, so it is never removed.
+    fn prune(&self, record: &Record) -> io::Result<()> {
+        let keep = if record.outputs.is_empty() {
+            KEEP_BARE
+        } else {
+            KEEP
+        };
+        let saved = self.saved(&record.check);
+        let extra = (saved.len() + 1).saturating_sub(keep);
+        for key in &saved[..extra.min(saved.len())] {
+            // An invalid one says "never reuse", which outlives its age.
+            if self
+                .get(key)
+                .is_some_and(|old| old.validity == Validity::Valid)
+            {
+                fs::remove_dir_all(self.dir(key))?;
             }
-        }
-        saved.sort();
-        let extra = saved.len().saturating_sub(KEEP);
-        for (_, path) in &saved[..extra] {
-            fs::remove_dir_all(path)?;
         }
         Ok(())
     }
@@ -132,12 +150,7 @@ impl Store {
 
     /// The newest record of a check, whatever its inputs were.
     pub fn latest(&self, check: &str) -> Option<Record> {
-        let entries = fs::read_dir(self.root.join("results")).ok()?;
-        entries
-            .flatten()
-            .filter_map(|entry| self.get(entry.file_name().to_str()?))
-            .filter(|record| record.check == check)
-            .max_by_key(|record| record.provenance.recorded_at_ms)
+        self.saved(check).iter().rev().find_map(|key| self.get(key))
     }
 }
 
