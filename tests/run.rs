@@ -548,6 +548,12 @@ fn enforcing_refuses_an_undeclared_file_and_the_network() {
         (&["--enforce", "--in", "docs"], "cat docs", true),
         (&["--enforce", "--in", "*.txt"], "cat one.txt", true),
         (&["--enforce", "--in", "*.txt"], "cat docs", false),
+        (&["--enforce"], "git ls-files", false),
+        (
+            &["--enforce", "--tool", "git ls-files"],
+            "git ls-files",
+            true,
+        ),
         (&["--enforce"], "nc -z -G 2 1.1.1.1 53", false),
         (&[], "cat docs", true),
     ] {

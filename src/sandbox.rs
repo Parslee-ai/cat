@@ -55,6 +55,14 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
         };
         rules += &format!("(allow file-read-data {rule})");
     }
+    // Git's own files hold more than a list can name, so they stay refused
+    // until the caller names the answer from Git that the command depends on.
+    if run.tools.iter().any(|tool| tool.starts_with("git ")) {
+        rules += &format!(
+            "(allow file-read-data (subpath {}))",
+            quoted(&top.join(".git"))?
+        );
+    }
     let mut command = Command::new(TOOL);
     command.args(["-p", &rules]).args(&run.command);
     Ok(command)
