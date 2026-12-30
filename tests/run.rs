@@ -668,3 +668,23 @@ fn an_observed_entry_names_what_the_command_asked_git() {
         assert_eq!(tools.contains("git rev-parse HEAD"), commits, "{text}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_saved_python_copy_counts_as_its_source() {
+    let repo = Repo::on_main();
+    fs::write(repo.at("a/src/helper.py"), "").unwrap();
+    fs::create_dir_all(repo.at("a/src/__pycache__")).unwrap();
+    fs::write(repo.at("a/src/__pycache__/helper.cpython-314.pyc"), "").unwrap();
+    let output = repo
+        .tool("a")
+        .args([
+            "inputs",
+            "--",
+            "cat",
+            "src/__pycache__/helper.cpython-314.pyc",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "src/helper.py\n");
+}

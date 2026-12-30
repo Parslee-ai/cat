@@ -379,7 +379,7 @@ fn watch_in(
             .split_once(" allow file-read-data ")
             .and_then(|(_, path)| path.strip_prefix(&start));
         if let Some(path) = read {
-            files.insert(path.to_string());
+            files.insert(source(top, path).unwrap_or_else(|| path.to_string()));
         }
     }
     let own = |path: &String| path.starts_with(".git/") || path.trim_matches('"') == ".git";
@@ -398,6 +398,14 @@ fn watch_in(
             git,
         },
     ))
+}
+
+/// Python reads its saved copy instead of the source, but only while the source
+/// is unchanged, so the source is what the command depends on.
+fn source(top: &Path, path: &str) -> Option<String> {
+    let (folder, saved) = path.split_once(&format!("{SKIP}/"))?;
+    let source = format!("{folder}{}.py", saved.split('.').next()?);
+    top.join(&source).is_file().then_some(source)
 }
 
 fn mark(folder: &Path, seen: &Path, name: &str) -> io::Result<()> {
