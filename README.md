@@ -57,8 +57,10 @@ the system's log can lose a line. It cannot see variables the command reads.
 
 **Holding a check to them.** With `enforce = true`, macOS refuses the command
 every other file of the repository, Git's index and history unless `tools` names
-them, and the network beyond this computer. A forgotten input then fails the
-check instead of hiding a change. Other systems run it without that protection.
+them, and the network beyond this computer. A forgotten input is then refused
+instead of hiding a change. `cat-tool check` runs such a check again, allowed to
+read any file but still without the network, gives that result, saves nothing
+and says how to renew the entry. Other systems run it without that protection.
 
 A check that asks Git about edits or commits needs `git diff HEAD` in `tools`:
 Git compares every file but reads only the changed ones. With

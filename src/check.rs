@@ -186,7 +186,10 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                             event: Some(event),
                         }
                     }
-                    None => one(root, name, &args, known.map(|(found, _)| found), &handoff),
+                    None => {
+                        let known = known.map(|(found, _)| found);
+                        one(root, (name, check), &args, known, &handoff)
+                    }
                 };
                 done.lock().unwrap().push(result);
             });
@@ -234,7 +237,7 @@ pub fn report(handoff: &Path, event: &Event) {
 
 fn one(
     root: &Path,
-    name: &str,
+    (name, check): (&str, &Check),
     args: &[String],
     known: Option<Identified>,
     handoff: &PathBuf,
@@ -250,7 +253,7 @@ fn one(
             .stdin(Stdio::null())
             .output()
     });
-    let (passed, printed) = match output {
+    let (mut passed, mut printed) = match output {
         Ok(output) => {
             let mut printed = output.stdout;
             printed.extend(&output.stderr);
@@ -258,9 +261,16 @@ fn one(
         }
         Err(e) => (false, format!("cannot start: {e}\n").into_bytes()),
     };
-    let event: Option<Event> = std::fs::read(handoff.with_extension("event"))
+    let mut event: Option<Event> = std::fs::read(handoff.with_extension("event"))
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok());
+    let enforced = args.iter().any(|arg| arg == "--enforce");
+    let mut stale = false;
+    if !passed && enforced && refused(&printed) {
+        if let Some((again, text)) = undeclared(root, check, event.as_mut()) {
+            (passed, printed, stale) = (again, text, true);
+        }
+    }
     let decision = event.as_ref().map_or("ran", |event| &event.decision);
     let mut out = io::stdout().lock();
     if passed {
@@ -275,12 +285,55 @@ fn one(
         let _ = writeln!(out, "FAIL  {decision:<6} {name}");
         let _ = out.write_all(&printed);
     }
+    if stale {
+        let _ = writeln!(
+            out,
+            "      not saved: it was refused something cat.toml does not declare. \
+             Renew its entry with: cat-tool inputs --toml {name} -- {}",
+            check.run
+        );
+    }
     drop(out);
     Done {
         name: name.into(),
         passed,
         event,
     }
+}
+
+/// How common tools report that the system refused them a file.
+fn refused(printed: &[u8]) -> bool {
+    let printed = String::from_utf8_lossy(printed);
+    ["Operation not permitted", "PermissionError", "EPERM"]
+        .iter()
+        .any(|sign| printed.contains(sign))
+}
+
+/// An entry goes stale when the repository changes, and that must not fail the
+/// person who changed it. The check runs again and may read any file; what it
+/// finds is the answer, and is never saved.
+fn undeclared(root: &Path, check: &Check, event: Option<&mut Event>) -> Option<(bool, Vec<u8>)> {
+    let start = Instant::now();
+    let output = crate::sandbox::offline(&check.run)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let passed = output.status.success();
+    if let Some(event) = event {
+        event.key = String::new();
+        event.at_ms = crate::now();
+        event.ran_ms = start.elapsed().as_millis() as u64;
+        event.status = if passed { "pass" } else { "fail" }.into();
+        event.unknown = true;
+        event.reason = "it was refused something it does not declare".into();
+        if let Ok(store) = open_store() {
+            let _ = store.log(event);
+        }
+    }
+    let mut printed = output.stdout;
+    printed.extend(output.stderr);
+    Some((passed, printed))
 }
 
 fn summarize(done: &[Done], took_ms: u64) -> ExitCode {

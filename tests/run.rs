@@ -869,3 +869,35 @@ fn a_file_git_does_not_track_is_refused_until_declared() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stale_entry_gives_the_true_result_and_saves_nothing() {
+    let repo = Repo::on_main();
+    fs::write(repo.at("a/new"), "good").unwrap();
+    let toml = |run: &str| {
+        let entry = format!("[check.x]\nrun = \"{run}\"\nin = [\"src\"]\nenforce = true\n");
+        fs::write(repo.at("a/cat.toml"), entry).unwrap();
+    };
+    let check = || {
+        let output = repo.tool("a").arg("check").output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        (output.status.success(), text)
+    };
+    toml("grep -q good new");
+    for _ in 0..2 {
+        let (passed, text) = check();
+        assert!(
+            passed && text.contains("reused 0") && text.contains("Renew"),
+            "{text}"
+        );
+    }
+    fs::write(repo.at("a/new"), "bad").unwrap();
+    assert!(!check().0, "a real failure stays one");
+    toml("grep -q good new; curl -sS --max-time 5 http://192.0.2.1/");
+    let (passed, text) = check();
+    assert!(
+        !passed && !text.contains("timed out"),
+        "the network stays refused: {text}"
+    );
+}

@@ -39,6 +39,14 @@ fn top() -> io::Result<PathBuf> {
     Path::new(&top).canonicalize()
 }
 
+/// A shell command free to read any file, still without the network.
+pub fn offline(script: &str) -> Command {
+    let mut command = Command::new(TOOL);
+    command.args(["-p", &format!("(version 1)(allow default){NETWORK}")]);
+    command.args(["sh", "-c", script]);
+    command
+}
+
 /// What no answer about commits and edits covers: files Git does not track,
 /// ignored ones too, and the contents of submodules.
 fn unsettled(top: &Path) -> io::Result<Vec<String>> {
