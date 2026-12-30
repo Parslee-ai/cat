@@ -58,13 +58,29 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
         };
         rules += &format!("(allow file-read-data {rule})");
     }
-    // Git's own files hold more than a list can name, so they stay refused
-    // until the caller names the answer from Git that the command depends on.
-    if run.tools.iter().any(|tool| tool.starts_with("git ")) {
-        rules += &format!(
-            "(allow file-read-data (subpath {}))",
-            quoted(&top.join(".git"))?
-        );
+    // Git's own files hold more than a list can name, so each kind stays
+    // refused until the caller names an answer from Git that it can give.
+    let asks = |words: &[&str]| {
+        run.tools
+            .iter()
+            .filter(|tool| tool.starts_with("git "))
+            .any(|tool| words.iter().any(|word| tool.contains(word)))
+    };
+    if asks(&[""]) {
+        let git = top.join(".git");
+        rules += &format!("(allow file-read-data (subpath {}))", quoted(&git)?);
+        if !asks(&["ls-files", "status", "diff"]) {
+            rules += &format!(
+                "(deny file-read-data (literal {}))",
+                quoted(&git.join("index"))?
+            );
+        }
+        if !asks(&["rev-parse", "merge-base", "log", "rev-list"]) {
+            rules += &format!(
+                "(deny file-read-data (subpath {}))",
+                quoted(&git.join("objects"))?
+            );
+        }
     }
     let mut command = Command::new(TOOL);
     command.args(["-p", &rules]).args(&run.command);
@@ -299,14 +315,22 @@ fn watch_in(
             if enforce { NETWORK } else { "" },
             quoted(top)?
         );
-        let status = Command::new(TOOL)
-            .args(["-p", &rules])
-            .args(command)
-            // Standard output is for the answer.
-            .stdout(io::stderr())
-            .status()?;
+        // The log can lose a line, so one run is not enough to go by.
+        let mut status = None;
+        for _ in 0..2 {
+            let ran = Command::new(TOOL)
+                .args(["-p", &rules])
+                .args(command)
+                // Standard output is for the answer.
+                .stdout(io::stderr())
+                .status()?;
+            status = Some(ran);
+            if !ran.success() {
+                break;
+            }
+        }
         mark(folder, &seen, "after")?;
-        Ok::<_, io::Error>(status)
+        status.ok_or_else(|| io::Error::other("it did not run"))
     })();
     let _ = log.kill();
     let _ = log.wait();
