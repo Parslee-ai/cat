@@ -45,19 +45,23 @@ cat-tool check --shadow    # run them all, and compare with what would be reused
 A check runs when one of its inputs differs from every pass on record, in any
 worktree. Otherwise its pass is reused, and the output says so.
 
-**Finding the inputs.** On macOS, `cat-tool inputs -- <command>` runs a command
-and lists the files of the repository that it and its children read. If a check
-searches a folder, declare the folder or a pattern, so files added later count.
-If it asks Git something, name the answer it
-uses: `tools = ["git ls-files"]` for which files exist, or
-`tools = ["git rev-parse HEAD", "git merge-base HEAD origin/main"]` for a
-comparison with the main branch.
+**Finding the inputs.** On macOS, let CAT write the entry:
+
+```sh
+cat-tool inputs --toml schema -- python3 scripts/check-schema.py >> cat.toml
+```
+
+It runs the command twice and notes each file read, each folder listed
+(`names`), and what was asked of Git (`tools`). Treat it as a draft and read it:
+the system's log can lose a line. It cannot see variables the command reads.
 
 **Holding a check to them.** With `enforce = true`, macOS refuses the command
-every other file of the repository, and the network beyond this computer. A
-forgotten input then fails the check instead of hiding a change. Git's own files
-are refused too, unless `tools` names a `git` command. Other systems
-run it without that protection.
+every other file of the repository, Git's index and history unless `tools` names
+them, and the network beyond this computer. A forgotten input then fails the
+check instead of hiding a change. Other systems run it without that protection.
+
+Not caught: a folder listed but not in `names`, a file it looks for but does not
+find, files outside the repository, and the clock.
 
 **Whose failure is it?** When a check fails and the checkout changed none of its
 inputs, CAT says so: the cause is on the main branch or this machine, not in

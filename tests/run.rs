@@ -554,6 +554,17 @@ fn enforcing_refuses_an_undeclared_file_and_the_network() {
             "git ls-files",
             true,
         ),
+        (&["--enforce", "--tool", "git ls-files"], "git log", false),
+        (
+            &["--enforce", "--tool", "git rev-parse HEAD"],
+            "git log",
+            true,
+        ),
+        (
+            &["--enforce", "--tool", "git rev-parse HEAD"],
+            "git ls-files",
+            false,
+        ),
         (&["--enforce"], "nc -z -G 2 1.1.1.1 53", false),
         (&[], "cat docs", true),
     ] {
