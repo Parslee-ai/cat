@@ -3,6 +3,7 @@ mod check;
 mod fingerprint;
 mod load;
 mod record;
+mod sandbox;
 mod store;
 
 use fingerprint::Parts;
@@ -25,12 +26,15 @@ cat-tool run <check> --in <path>... [options] -- <command>...
     --out <path>     file or folder it writes, put back on reuse
     --env <name>     variable it reads (don't name secrets)
     --tool <command> prints the version of a tool it uses, e.g. \"rustc -vV\"
+    --enforce        refuse it any other file of this repository, and the
+                     network, so a missing --in fails instead of hiding (macOS)
     --shadow         always run, and compare with what would have been reused
 cat-tool check [name]...  Runs the checks declared in cat.toml, side by side,
                        reusing each pass whose inputs are unchanged
     --jobs <n>       how many at once (4 by default)
     --shadow         run them all, and compare with what would have been reused
     --list           print them and run nothing
+cat-tool inputs -- <command>...  Runs it and lists the files it read (macOS)
 cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
 cat-tool load [seconds]  Processor use by repository, across the whole machine
@@ -55,6 +59,7 @@ struct Run {
     env: Vec<String>,
     tools: Vec<String>,
     shadow: bool,
+    enforce: bool,
     command: Vec<String>,
 }
 
@@ -63,6 +68,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("run") => parse(&args[1..]).map(|run| execute(&run)),
         Some("check") => check::command(&args[1..]),
+        Some("inputs") => sandbox::observe(&args[1..]),
         Some("why") => why(&args[1..]),
         Some("stats") => stats(),
         Some("load") => load(&args[1..]),
@@ -89,6 +95,10 @@ fn parse(args: &[String]) -> Result<Run, String> {
             "--tool" => &mut run.tools,
             "--shadow" => {
                 run.shadow = true;
+                continue;
+            }
+            "--enforce" => {
+                run.enforce = true;
                 continue;
             }
             "--" => {
@@ -158,6 +168,9 @@ fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
     );
     let outputs: Vec<&[u8]> = run.outputs.iter().map(|path| path.as_bytes()).collect();
     program.insert("outputs".into(), fingerprint::digest(&outputs));
+    if run.enforce {
+        program.insert("enforced".into(), "inputs and network".into());
+    }
     if !run.skip.is_empty() {
         let skip: Vec<&[u8]> = run.skip.iter().map(|name| name.as_bytes()).collect();
         program.insert("skipped names".into(), fingerprint::digest(&skip));
@@ -207,9 +220,24 @@ struct Ran {
 
 fn spawn(run: &Run) -> Ran {
     let start = Instant::now();
-    let result = Command::new(&run.command[0])
-        .args(&run.command[1..])
-        .status();
+    let mut command = if run.enforce {
+        match sandbox::enforced(run) {
+            Ok(command) => command,
+            Err(e) => {
+                say!("cat-tool: {} cannot be enforced: {e}", run.check);
+                return Ran {
+                    code: 2,
+                    status: "unknown",
+                    ms: 0,
+                };
+            }
+        }
+    } else {
+        let mut command = Command::new(&run.command[0]);
+        command.args(&run.command[1..]);
+        command
+    };
+    let result = command.status();
     let (code, status) = match result.map(|status| status.code()) {
         Ok(Some(0)) => (0, "pass"),
         Ok(Some(code)) => (code, "fail"),
@@ -366,8 +394,12 @@ fn save(
     if identify(run, root)?.key != found.key {
         return Err(io::Error::other("an input changed while it ran"));
     }
-    let mut limits =
-        vec!["undeclared files, network, clock and randomness are not detected".to_string()];
+    let undetected = if run.enforce {
+        "files outside the repository, the clock and randomness are not detected"
+    } else {
+        "undeclared files, network, clock and randomness are not detected"
+    };
+    let mut limits = vec![undetected.to_string()];
     if !run.skip.is_empty() {
         limits.push(format!("changes in {} are ignored", run.skip.join(", ")));
     }
@@ -377,7 +409,12 @@ fn save(
         status: "pass".into(),
         evidence: Evidence {
             class: "supported".into(),
-            basis: "inputs declared by the caller, not observed or enforced".into(),
+            basis: if run.enforce {
+                "inputs declared by the caller; other repository files and the network refused"
+            } else {
+                "inputs declared by the caller, not observed or enforced"
+            }
+            .into(),
         },
         validity: Validity::Valid,
         authority: "informational".into(),

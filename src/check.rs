@@ -36,6 +36,9 @@ struct Check {
     env: Vec<String>,
     #[serde(default)]
     tools: Vec<String>,
+    /// Refuse the command every other file of the repository, where possible.
+    #[serde(default)]
+    enforce: bool,
 }
 
 impl Check {
@@ -51,6 +54,9 @@ impl Check {
             for value in values {
                 args.extend([option.to_string(), value.clone()]);
             }
+        }
+        if self.enforce && crate::sandbox::AVAILABLE {
+            args.push("--enforce".into());
         }
         if shadow {
             args.push("--shadow".into());

@@ -535,3 +535,47 @@ fn a_mistake_in_the_file_is_an_error_and_never_a_pass() {
     let (passed, text) = check(&repo, "a", &["nope"]);
     assert!(!passed && text.contains("no check named nope"), "{text}");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn enforcing_refuses_an_undeclared_file_and_the_network() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    fs::write(repo.at("a/one.txt"), "1").unwrap();
+    for (options, script, passes) in [
+        (&["--enforce"][..], "cat src/x", true),
+        (&["--enforce"], "cat docs", false),
+        (&["--enforce", "--in", "docs"], "cat docs", true),
+        (&["--enforce", "--in", "*.txt"], "cat one.txt", true),
+        (&["--enforce", "--in", "*.txt"], "cat docs", false),
+        (&["--enforce"], "nc -z -G 2 1.1.1.1 53", false),
+        (&[], "cat docs", true),
+    ] {
+        let output = repo.run("a", options, script);
+        let text = said(&output);
+        assert_eq!(
+            output.status.success(),
+            passes,
+            "{options:?} {script}: {text}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inputs_lists_what_a_command_and_its_children_read() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    let output = repo
+        .tool("a")
+        .args(["inputs", "--", "sh", "-c", "cat src/x > /dev/null; exit 3"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(
+        (text.as_str(), output.status.code()),
+        ("src/x\n", Some(3)),
+        "{}",
+        said(&output)
+    );
+}
