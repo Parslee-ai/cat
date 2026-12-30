@@ -32,3 +32,8 @@ jobs:
           grep -q reused "$RUNNER_TEMP/out"
           cat-tool stats
           cat-tool load 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cat-tool-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/cat/bin/cat-tool
+          retention-days: 14
