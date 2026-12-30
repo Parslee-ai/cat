@@ -20,6 +20,45 @@ cat-tool why lint
 cat-tool stats
 ```
 
+## A repository's checks
+
+List a repository's checks and what each one reads in `cat.toml`, at its top:
+
+```toml
+[check.changelog]
+run = "bash scripts/check-changelog.sh"
+in = ["changelog.d", "scripts/check-changelog.sh"]
+
+[check.schema]
+run = "python3 scripts/check-schema.py"
+in = ["schema/**/*.json", "scripts/check-schema.py"]
+tools = ["python3 --version"]
+enforce = true
+```
+
+```sh
+cat-tool check             # what this checkout needs, four at a time
+cat-tool check changelog   # one of them
+cat-tool check --shadow    # run them all, and compare with what would be reused
+```
+
+A check runs when one of its inputs differs from every pass on record, in any
+worktree. Otherwise its pass is reused, and the output says so.
+
+**Finding the inputs.** On macOS, `cat-tool inputs -- <command>` runs a command
+and lists the files of the repository that it and its children read. If a check
+searches a folder, declare the folder or a pattern, so files added later count.
+If it asks Git which files exist, add `tools = ["git ls-files"]`.
+
+**Holding a check to them.** With `enforce = true`, macOS refuses the command
+every other file of the repository, and the network beyond this computer. A
+forgotten input then fails the check instead of hiding a change. Other systems
+run it without that protection.
+
+**Whose failure is it?** When a check fails and the checkout changed none of its
+inputs, CAT says so: the cause is on the main branch or this machine, not in
+your change. It also says when other checkouts failed with the same inputs.
+
 It works with any command, language or agent, needs no server, and changes
 nothing in the project it runs in.
 
@@ -76,7 +115,7 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 ## Limits today
 
 - Results stay on one machine, in `~/.cache/cat-tool` (or `CAT_STORE`).
-- CAT keeps the five newest passes of each check. Removing the folder is always
+- CAT keeps the 50 newest passes of each check, or five when it has outputs. Removing the folder is always
   safe.
 - Inputs and outputs must be inside the folder the command runs in.
 
