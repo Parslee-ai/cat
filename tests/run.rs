@@ -723,3 +723,66 @@ fn an_input_edited_while_a_check_runs_is_not_saved() {
         "{edited}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_that_asks_git_for_edits_sees_one_in_a_file_it_never_read() {
+    let repo = Repo::on_main();
+    fs::write(repo.at("a/other"), "same").unwrap();
+    git_in(&repo, "a", &["add", "other"]);
+    git_in(
+        &repo,
+        "a",
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "o",
+        ],
+    );
+    for (script, name) in [
+        ("cat src/x; git diff --quiet", "index"),
+        (
+            "cat src/x; git log -1 > /dev/null; git diff HEAD --quiet",
+            "commit",
+        ),
+    ] {
+        let output = repo
+            .tool("a")
+            .args(["inputs", "--toml", name, "--", "sh", "-c", script])
+            .output()
+            .unwrap();
+        fs::write(repo.at("a/cat.toml"), output.stdout).unwrap();
+        let check = || repo.tool("a").arg("check").output().unwrap();
+        let first = check();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stdout)
+        );
+        assert!(String::from_utf8_lossy(&check().stdout).contains("reused 1"));
+        fs::write(repo.at("a/other"), "edited").unwrap();
+        assert!(!check().status.success(), "{name}: the edit was hidden");
+        fs::write(repo.at("a/other"), "same").unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_of_what_a_branch_changed_may_read_whatever_it_changed() {
+    let repo = Repo::on_main();
+    let options = [
+        "--enforce",
+        "--tool",
+        "git rev-parse HEAD",
+        "--tool",
+        "git diff HEAD",
+    ];
+    let output = repo.run("a", &options, "cat docs");
+    assert!(!output.status.success(), "docs does not exist yet");
+    fs::write(repo.at("a/docs"), "new").unwrap();
+    assert!(repo.run("a", &options, "cat docs").status.success());
+}

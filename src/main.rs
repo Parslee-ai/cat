@@ -397,6 +397,13 @@ fn execute(run: &Run) -> ExitCode {
     let ran = spawn(run);
     event.ran_ms = ran.ms;
     event.status = ran.status.into();
+    if ran.status == "fail" && run.enforce {
+        say!(
+            "cat-tool: {} may read only what it declares; \"Operation not permitted\" above \
+             means a file is missing from its inputs",
+            run.check
+        );
+    }
     if ran.status == "fail" {
         for fact in blame::explain(&found.inputs, run, &key, &events) {
             say!("cat-tool: {} failed: {fact}", run.check);

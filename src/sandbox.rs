@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 
 pub const AVAILABLE: bool = cfg!(target_os = "macos");
 const TOOL: &str = "/usr/bin/sandbox-exec";
+/// Together these settle what every file Git tracks holds.
+const COMMIT: &str = "git rev-parse HEAD";
+const EDITS: &str = "git diff HEAD";
 /// Nothing beyond this computer.
 const NETWORK: &str = "(deny network*)\
     (allow network* (local unix-socket))(allow network-outbound (remote unix-socket))\
@@ -57,6 +60,11 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
             Some(_) => format!("(regex #\"{}\")", pattern(&here, path)?),
         };
         rules += &format!("(allow file-read-data {rule})");
+    }
+    // A command that looks at what a branch changed reads other files each time.
+    let settled = |line: &str| run.tools.iter().any(|tool| tool == line);
+    if settled(COMMIT) && settled(EDITS) {
+        rules += &format!("(allow file-read-data (subpath {}))", quoted(&top)?);
     }
     // Git's own files hold more than a list can name, so each kind stays
     // refused until the caller names an answer from Git that it can give.
@@ -200,18 +208,25 @@ impl Seen {
     }
 
     /// The answers from Git that the files it read can give: the index holds
-    /// which files exist, and objects and references hold commits.
+    /// which files exist, and objects and references hold commits. `git diff`
+    /// also compares every file with the index and reads none that is
+    /// unchanged, so the edits not yet committed are always part of the answer.
     fn asked(&self) -> Vec<String> {
         let read = |part: &str| self.git.iter().any(|path| path.starts_with(part));
-        let mut asked = Vec::new();
         // In a linked worktree `.git` is a file, and what Git read is unseen.
         let unseen = !self.git.is_empty() && !read(".git/");
-        if unseen || read(".git/index") || read(".git/info") {
+        let index = unseen || read(".git/index") || read(".git/info");
+        let commits = [".git/objects", ".git/refs", ".git/packed-refs", ".git/logs"];
+        let commits = unseen || commits.into_iter().any(read);
+        let mut asked = Vec::new();
+        if index {
             asked.push("git ls-files".to_string());
         }
-        let commits = [".git/objects", ".git/refs", ".git/packed-refs", ".git/logs"];
-        if unseen || commits.into_iter().any(read) {
-            asked.push("git rev-parse HEAD".into());
+        if index || commits {
+            asked.push(EDITS.into());
+        }
+        if commits {
+            asked.push(COMMIT.into());
             if crate::git(&["rev-parse", "--verify", "origin/main"]).is_some() {
                 asked.push("git merge-base HEAD origin/main".into());
             }

@@ -60,6 +60,11 @@ every other file of the repository, Git's index and history unless `tools` names
 them, and the network beyond this computer. A forgotten input then fails the
 check instead of hiding a change. Other systems run it without that protection.
 
+A check that asks Git about edits or commits needs `git diff HEAD` in `tools`:
+Git compares every file but reads only the changed ones. With
+`git rev-parse HEAD` as well, the two settle every tracked file, so the check
+may read them all.
+
 Not caught: a folder listed but not in `names`, a file it looks for but does not
 find, files outside the repository, and the clock.
 
