@@ -144,6 +144,11 @@ pub fn observe(args: &[String]) -> Result<ExitCode, String> {
 
 fn watch(name: Option<&String>, command: &[String]) -> io::Result<ExitCode> {
     let top = top()?;
+    // Otherwise Git reads every file of a fresh copy to see that none changed.
+    let _ = Command::new("git")
+        .args(["update-index", "-q", "--refresh"])
+        .stdout(Stdio::null())
+        .status();
     let folder = std::env::temp_dir().join(format!("cat-inputs-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
     let result = watch_in(&top, &folder.canonicalize()?, name.is_some(), command);
@@ -176,9 +181,9 @@ struct Seen {
 }
 
 impl Seen {
-    /// Whether it listed every folder below this one. `None`: there are none.
-    fn listed_below(&self, top: &Path, folder: &str) -> io::Result<Option<bool>> {
-        let mut any = None;
+    /// How many folders are below this one, and how many of them it listed.
+    fn below(&self, top: &Path, folder: &str) -> io::Result<(usize, usize)> {
+        let (mut all, mut listed) = (0, 0);
         for entry in std::fs::read_dir(top.join(folder))? {
             let entry = entry?;
             let name = entry.file_name();
@@ -187,12 +192,11 @@ impl Seen {
                 continue;
             }
             let path = format!("{folder}/{name}");
-            if !self.folders.contains(&path) || self.listed_below(top, &path)? == Some(false) {
-                return Ok(Some(false));
-            }
-            any = Some(true);
+            let (deeper, seen) = self.below(top, &path)?;
+            all += 1 + deeper;
+            listed += usize::from(self.folders.contains(&path)) + seen;
         }
-        Ok(any)
+        Ok((all, listed))
     }
 
     /// The answers from Git that the files it read can give: the index holds
@@ -231,8 +235,9 @@ impl Seen {
                 continue;
             }
             let inside = format!("{folder}/");
-            // `/**` only when it listed every folder below this one.
-            let deep = self.listed_below(top, folder)?.unwrap_or(false);
+            // Naming more than it listed is safe, and shorter to read.
+            let (all, listed) = self.below(top, folder)?;
+            let deep = listed * 2 > all;
             if deep {
                 whole = Some(inside.clone());
             }
@@ -241,25 +246,22 @@ impl Seen {
             } else {
                 folder.clone()
             });
-            let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for file in left.iter().filter(|file| file.starts_with(&inside)) {
-                let direct = parent(file).as_ref() == Some(folder);
-                let last = file.rsplit('/').next().unwrap_or_default();
-                if let (Some((_, kind)), true) = (last.rsplit_once('.'), deep || direct) {
-                    kinds.entry(kind.into()).or_default().push(file.clone());
-                }
-            }
-            for (kind, files) in kinds {
-                let pattern = format!("{folder}/{}*.{kind}", if deep { "**/" } else { "" });
-                let mut all = BTreeMap::new();
-                let skip = [SKIP.to_string()];
-                crate::fingerprint::add_pattern(top, &pattern, &skip, &mut all)?;
-                if files.len() > 4 && files.len() * 2 > all.len() {
-                    for file in &files {
-                        left.remove(file);
-                    }
-                    inputs.insert(pattern);
-                }
+            let place = if deep {
+                format!("{folder}/**")
+            } else {
+                folder.clone()
+            };
+            shorten(top, &place, &mut left, &mut inputs)?;
+        }
+        // Git or a search can choose files without listing a folder here.
+        for depth in [1, 2] {
+            let folders: BTreeSet<String> = left
+                .iter()
+                .filter(|file| file.matches('/').count() >= depth)
+                .map(|file| file.split('/').take(depth).collect::<Vec<_>>().join("/"))
+                .collect();
+            for folder in folders {
+                shorten(top, &format!("{folder}/**"), &mut left, &mut inputs)?;
             }
         }
         inputs.extend(left);
@@ -282,6 +284,43 @@ impl Seen {
         }
         Ok(out + "enforce = true\n")
     }
+}
+
+/// Replaces files by `<place>/*.<kind>` where it read most of what that names.
+fn shorten(
+    top: &Path,
+    place: &str,
+    left: &mut BTreeSet<String>,
+    inputs: &mut BTreeSet<String>,
+) -> io::Result<()> {
+    let folder = place.trim_end_matches("/**");
+    let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for file in left.iter() {
+        let Some(rest) = file
+            .strip_prefix(folder)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let name = rest.rsplit('/').next().unwrap_or_default();
+        if let Some((_, kind)) = name.rsplit_once('.') {
+            if place != folder || rest == name {
+                kinds.entry(kind.into()).or_default().push(file.clone());
+            }
+        }
+    }
+    for (kind, files) in kinds.into_iter().filter(|(_, files)| files.len() > 4) {
+        let pattern = format!("{place}/*.{kind}");
+        let mut all = BTreeMap::new();
+        crate::fingerprint::add_pattern(top, &pattern, &[SKIP.to_string()], &mut all)?;
+        if files.len() * 2 > all.len() {
+            for file in &files {
+                left.remove(file);
+            }
+            inputs.insert(pattern);
+        }
+    }
+    Ok(())
 }
 
 fn watch_in(
