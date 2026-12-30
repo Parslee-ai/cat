@@ -64,7 +64,7 @@ and 37% in B.
 | Time, against the best alternative | met: 72% less | **missed**: about twice as long as the rules |
 | Processor time | met: 78% less | met: 28% less than the rules |
 | No wrong reuse | 1 mismatch in 982 reuses, see below | met: none in 4,181 |
-| Seeded faults | see below | see below |
+| Seeded faults | met: 8 real failures, none hidden | met: 2 real failures, none hidden |
 
 **By the rules set beforehand, A passes if the mismatch is accepted as noise,
 and B fails.** Where people already keep correct path rules, CAT is not faster
@@ -85,7 +85,10 @@ reused none.
 **Planted faults.** The first set was planted only in declared inputs, which
 cannot show a missing one, so it is not counted. A second set edited, added,
 deleted or broke files chosen without looking at the declarations, and ran every
-check for real. SEEDED
+check for real. In 24 cases
+CAT would have reused 5,574 passes. Ten checks really failed; it would have run
+all ten. Most random edits break nothing, so this is weaker evidence than CI's
+failures.
 
 ## What went wrong on the way
 
@@ -96,14 +99,13 @@ check for real. SEEDED
   tested.
 - Reading each input once for all checks, and answering reuse without starting a
   process, were added after an earlier replay showed the overhead. All figures
-  above are from the version after both. Six of A's merges had not been replayed
-  for time before; the other five, and nine of B's, had.
+  above are from the version after both. Five of A's eleven
+merges and five of B's fourteen had not been replayed before.
 
 ## Left out
 
-Nine checks of A and one of B: they failed in a scratch copy, needed the network
-or a full build, ran past the time limit, or read Git in a way that could not be
-declared. The checks chosen are therefore the easier ones. Checks in A take
+Seven checks of A and one of B: they failed in a scratch copy, ran past the time
+limit, or could not be declared exactly. The checks chosen are therefore the easier ones. Checks in A take
 about a quarter of that repository's whole gate, so the gate as a whole gains
 less than the table shows.
 

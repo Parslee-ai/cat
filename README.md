@@ -134,6 +134,12 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
   safe.
 - Inputs and outputs must be inside the folder the command runs in.
 
+## Does it work?
+
+On one repository's real merges, yes: the median wait for 105 checks fell from
+152 s to 43 s. On another it lost to path rules people keep by hand.
+[Everything measured, including what failed](docs/proof.md).
+
 ## License
 
 [Apache-2.0](LICENSE)
