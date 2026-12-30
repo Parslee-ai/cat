@@ -349,7 +349,9 @@ fn summarize(done: &[Done], took_ms: u64) -> ExitCode {
         .filter(|one| !one.passed)
         .map(|one| one.name.as_str())
         .collect();
-    println!(
+    let mut out = io::stdout();
+    let _ = writeln!(
+        out,
         "{} checks in {:.1}s: ran {}, reused {count} that took {:.1}s when they ran",
         done.len(),
         took_ms as f64 / 1000.0,
@@ -359,6 +361,6 @@ fn summarize(done: &[Done], took_ms: u64) -> ExitCode {
     if failed.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!("failed: {}", failed.join(", "));
+    let _ = writeln!(out, "failed: {}", failed.join(", "));
     ExitCode::FAILURE
 }

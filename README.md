@@ -136,8 +136,9 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 
 ## Does it work?
 
-On one repository's real merges, yes: the median wait for 105 checks fell from
-152 s to 43 s. On another it lost to path rules people keep by hand.
+Partly. On one repository's real merges the median wait for 105 checks fell from
+152 s to 43 s, with one wrong reuse in 982, of a check that fails at random. On
+another it was slower than path rules people keep by hand.
 [Everything measured, including what failed](docs/proof.md).
 
 ## License

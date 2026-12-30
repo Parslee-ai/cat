@@ -39,7 +39,9 @@ correct. That needs use over weeks.
 Two private repositories on one Mac that other agents were using at the time
 (load 11 to 51), so times vary; processor time varies less. Real merges, in
 order. "Rules" means the repository's own hand-written list of paths for each
-test. All arms ran at most four checks at once.
+test. All arms ran at most four checks at once. Running them one after another,
+the first baseline above, was not timed here: the fastest run seen of each check
+adds up to 353 s in A and 148 s in B.
 
 - **A:** 105 checks, shell and Python, of a large Rust and Swift repository.
   They have no hand-written rules.
@@ -55,32 +57,40 @@ test. All arms ran at most four checks at once.
 | B: processor time, all | 2,330 s | 621 s | 450 s |
 
 The first run, with nothing to reuse, costs more: 11% more processor time in A
-and 37% in B.
+and 37% in B. With so few merges, "slowest" is the single worst one, not the
+slowest 5%. Merge by merge, the median saving in A is 68% of the time. The rules
+were always timed last, and choosing by them was counted as free.
 
 ## Against the criteria
 
 | Criterion | A | B |
 | --- | --- | --- |
-| Time, against the best alternative | met: 72% less | **missed**: about twice as long as the rules |
+| Time, against the best alternative | met: 72% less (medians) | **missed**: about twice as long as the rules |
 | Processor time | met: 78% less | met: 28% less than the rules |
-| No wrong reuse | 1 mismatch in 982 reuses, see below | met: none in 4,181 |
+| No wrong reuse | **missed**: 1 in 982 reuses, see below | met: none in 4,181 |
 | Seeded faults | met: 8 real failures, none hidden | met: 2 real failures, none hidden |
 
-**By the rules set beforehand, A passes if the mismatch is accepted as noise,
-and B fails.** Where people already keep correct path rules, CAT is not faster
+**As written beforehand, neither passes.** A misses "no wrong reuse" by one check
+that appears to be random; whether to accept that is for the project's owners. B
+misses the time criterion: where people already keep correct path rules, CAT is not faster
 on a typical change. It saves writing and maintaining them, and does better when
 a rule is so broad that it runs everything.
 
-**The mismatch.** One reused pass in A failed when run for real. The same check
+**The wrong reuse.** One reused pass in A failed when run for real. The same check
 on the same commit then passed 75 times out of 75, so it answers differently for
 identical inputs. That commit's version of the check had a known race, since
 fixed, but the failing run's output was not kept, so the race is the likely
-cause and not a proven one. Two rounds of noise runs beforehand had missed it.
+cause and not a proven one. Two rounds of noise runs beforehand had missed it. This is a property to know:
+CAT keeps the first pass of a check that fails at random, until it is seen to
+fail on the same inputs. `--shadow` runs are what find those.
 
 **Real failures.** For 30 commits of A on which hosted CI failed, CAT decided
 what it would reuse after a pass at the commit they branched from. CI had
 recorded 17 failures of these checks. CAT would have run all 17 again, and
-reused none.
+reused none. For 14 it saw the change; for 3 it ran because a file named in the
+declaration did not exist at that commit, which says nothing about its judgement.
+CI's other failures on those commits, about as many again, were of checks not
+measured here.
 
 **Planted faults.** The first set was planted only in declared inputs, which
 cannot show a missing one, so it is not counted. A second set edited, added,
@@ -102,6 +112,19 @@ this is weaker evidence than CI's failures.
   failures is from one before the last two changes, which reused no less often
   than now. Five of A's eleven merges and five of B's fourteen had not been
   replayed before.
+
+- An enforced check that asks Git for edits and commits could, for some hours, read
+  files Git does not track, and an edit to one was missed. A reviewer found it. No
+  result above had such a file. Those files are now refused, and all 105 checks of
+  A still pass.
+
+## In use
+
+The same reuse has wrapped one 12-minute Swift build of repository A since that
+morning. In 15 hours it ran once and was reused 27 times, on 21 branches of other
+agents, none of which asked for it. One of them waited 11 minutes for the first
+to finish. That is at most 5.6 hours of building avoided: some of those checkouts
+might have rebuilt less. These reuses were not checked against a real build.
 
 ## Left out
 
