@@ -688,3 +688,38 @@ fn a_saved_python_copy_counts_as_its_source() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "src/helper.py\n");
 }
+
+#[test]
+fn a_cat_tool_run_by_a_check_answers_for_itself() {
+    let repo = Repo::on_main();
+    let tool = env!("CARGO_BIN_EXE_cat-tool");
+    let toml = format!(
+        "[check.outer]\nrun = \"\"\"'{tool}' run inner --in src -- grep -q one src/x\"\"\"\nin = [\"cat.toml\"]\n"
+    );
+    fs::write(repo.at("a/cat.toml"), toml).unwrap();
+    let check = || repo.tool("a").arg("check").output().unwrap();
+    assert!(check().status.success());
+    let why = repo.tool("a").args(["why", "inner"]).output().unwrap();
+    assert!(
+        why.status.success(),
+        "the inner run has a record of its own"
+    );
+}
+
+#[test]
+fn an_input_edited_while_a_check_runs_is_not_saved() {
+    let repo = Repo::on_main();
+    let toml = "[check.x]\nrun = \"echo more >> src/x\"\nin = [\"src\"]\n";
+    fs::write(repo.at("a/cat.toml"), toml).unwrap();
+    for _ in 0..2 {
+        let output = repo.tool("a").arg("check").output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains("ran 1, reused 0"));
+    }
+    let edited = fs::read_to_string(repo.at("a/src/x")).unwrap();
+    fs::write(repo.at("a/src/x"), "one").unwrap();
+    let output = repo.tool("a").arg("check").output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("ran 1, reused 0"),
+        "{edited}"
+    );
+}

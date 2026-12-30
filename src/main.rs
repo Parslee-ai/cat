@@ -155,6 +155,7 @@ fn now() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Identified {
     program: Parts,
     inputs: Parts,
@@ -163,7 +164,46 @@ struct Identified {
     key: String,
 }
 
-fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
+/// What a declaration stood for, by its kind, its words and the names skipped.
+type Asked = (&'static str, String, Vec<String>);
+type Memo = std::collections::HashMap<Asked, Result<Parts, String>>;
+
+fn asked(run: &Run) -> Vec<Asked> {
+    let skip = &run.skip;
+    let of = |kind, words: &[String], skip: &[String]| -> Vec<Asked> {
+        let ask = |word: &String| (kind, word.clone(), skip.to_vec());
+        words.iter().map(ask).collect()
+    };
+    let mut asked = of("tool", &run.tools, &[]);
+    asked.extend(of("in", &run.inputs, skip));
+    asked.extend(of("names", &run.names, skip));
+    asked
+}
+
+fn answer(root: &Path, (kind, word, skip): &Asked) -> io::Result<Parts> {
+    let mut parts = Parts::new();
+    match *kind {
+        "tool" => {
+            let (digest, version) = fingerprint::probe(root, word)?;
+            parts.insert(format!("tool `{word}`"), digest);
+            parts.insert("version".into(), version);
+        }
+        "names" => fingerprint::add_names(root, word, skip, &mut parts)?,
+        _ => {
+            let path = word.trim_end_matches('/');
+            if path.contains('*') {
+                fingerprint::add_pattern(root, path, skip, &mut parts)?;
+            } else {
+                fingerprint::add_path(root, path, skip, &mut parts)?;
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// `memo` holds answers already found for other checks. Without it, everything
+/// is read from the disk.
+fn identify(run: &Run, root: &Path, memo: &Memo) -> io::Result<Identified> {
     let mut program = Parts::new();
     let words: Vec<&[u8]> = run.command.iter().map(|word| word.as_bytes()).collect();
     program.insert("command".into(), fingerprint::digest(&words));
@@ -183,11 +223,6 @@ fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
         program.insert("skipped names".into(), fingerprint::digest(&skip));
     }
     let mut toolchain = Vec::new();
-    for tool in &run.tools {
-        let (digest, version) = fingerprint::probe(root, tool)?;
-        program.insert(format!("tool `{tool}`"), digest);
-        toolchain.push(version);
-    }
     let mut inputs = Parts::new();
     for name in &run.env {
         let value = match std::env::var_os(name) {
@@ -196,16 +231,18 @@ fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
         };
         inputs.insert(format!("${name}"), value);
     }
-    for path in &run.inputs {
-        let path = path.trim_end_matches('/');
-        if path.contains('*') {
-            fingerprint::add_pattern(root, path, &run.skip, &mut inputs)?;
+    for ask in asked(run) {
+        let mut parts = match memo.get(&ask) {
+            Some(Ok(parts)) => parts.clone(),
+            Some(Err(e)) => return Err(io::Error::other(e.clone())),
+            None => answer(root, &ask)?,
+        };
+        if ask.0 == "tool" {
+            toolchain.extend(parts.remove("version"));
+            program.append(&mut parts);
         } else {
-            fingerprint::add_path(root, path, &run.skip, &mut inputs)?;
+            inputs.append(&mut parts);
         }
-    }
-    for folder in &run.names {
-        fingerprint::add_names(root, folder, &run.skip, &mut inputs)?;
     }
     let key = fingerprint::digest(&[
         run.check.as_bytes(),
@@ -275,6 +312,11 @@ fn run_unsaved(run: &Run, why: &io::Error) -> ExitCode {
 }
 
 fn execute(run: &Run) -> ExitCode {
+    // Taken out of the environment, so a cat-tool that the command itself runs
+    // cannot mistake it for its own.
+    let handoff = std::env::var_os(check::HANDOFF).map(PathBuf::from);
+    std::env::remove_var(check::HANDOFF);
+    let log = |store: &Store, event: &Event| log(store, event, handoff.as_deref());
     let root = match std::env::current_dir() {
         Ok(root) => root,
         Err(e) => return run_unsaved(run, &e),
@@ -299,7 +341,8 @@ fn execute(run: &Run) -> ExitCode {
         agreed: None,
         unknown: false,
     };
-    let found = match identify(run, &root) {
+    let known = handoff.as_deref().and_then(check::identity);
+    let found = match known.map_or_else(|| identify(run, &root, &Memo::new()), Ok) {
         Ok(identity) => identity,
         Err(e) => {
             say!(
@@ -388,7 +431,10 @@ fn execute(run: &Run) -> ExitCode {
     exit(ran.code)
 }
 
-fn log(store: &Store, event: &Event) {
+fn log(store: &Store, event: &Event, handoff: Option<&Path>) {
+    if let Some(handoff) = handoff {
+        check::report(handoff, event);
+    }
     if let Err(e) = store.log(event) {
         say!("cat-tool: cannot write the log: {e}");
     }
@@ -401,7 +447,7 @@ fn save(
     found: Identified,
     duration_ms: u64,
 ) -> io::Result<()> {
-    if identify(run, root)?.key != found.key {
+    if identify(run, root, &Memo::new())?.key != found.key {
         return Err(io::Error::other("an input changed while it ran"));
     }
     let undetected = if run.enforce {

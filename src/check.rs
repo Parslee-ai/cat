@@ -1,17 +1,20 @@
 //! Every check a repository declares in `cat.toml`, side by side.
 
 use crate::record::Event;
-use crate::{open_store, worktree};
+use crate::{answer, asked, identify, open_store, parse, worktree, Asked, Identified, Memo};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 pub const FILE: &str = "cat.toml";
+/// Names the files through which `check` and each `run` it starts share what
+/// they know: the inputs are read once for all checks, not once for each.
+pub const HANDOFF: &str = "CAT_TOOL_HANDOFF";
 /// Other work shares the machine, so using every processor is not the default.
 const JOBS: usize = 4;
 
@@ -91,6 +94,8 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
     }
     let root = worktree();
     let root = Path::new(&root);
+    // Each check runs there, and so must everything worked out for it.
+    std::env::set_current_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let text = std::fs::read_to_string(root.join(FILE)).map_err(|e| format!("{FILE}: {e}"))?;
     let mut checks = toml::from_str::<Config>(&text)
         .map_err(|e| format!("{FILE}: {e}"))?
@@ -132,26 +137,89 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     queue.sort_by_key(|(name, _)| {
         std::cmp::Reverse(usual.get(name.as_str()).copied().unwrap_or(u64::MAX))
     });
+    let folder = std::env::temp_dir().join(format!("cat-check-{}", std::process::id()));
+    let memo = if std::fs::create_dir_all(&folder).is_ok() {
+        read_once(root, checks, jobs)
+    } else {
+        Memo::new()
+    };
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..jobs.min(queue.len()) {
-            scope.spawn(|| {
-                while let Some((name, check)) = queue.get(next.fetch_add(1, Ordering::SeqCst)) {
-                    let result = one(root, name, check, shadow);
-                    done.lock().unwrap().push(result);
-                }
+            scope.spawn(|| loop {
+                let turn = next.fetch_add(1, Ordering::SeqCst);
+                let Some((name, check)) = queue.get(turn) else {
+                    break;
+                };
+                let handoff = folder.join(turn.to_string());
+                let result = one(root, name, check, shadow, &memo, &handoff);
+                done.lock().unwrap().push(result);
             });
         }
     });
+    let _ = std::fs::remove_dir_all(&folder);
     let done = done.into_inner().unwrap();
     summarize(&done, start.elapsed().as_millis() as u64)
 }
 
-fn one(root: &Path, name: &str, check: &Check, shadow: bool) -> Done {
+/// Reads each declared input once, however many checks declare it.
+fn read_once(root: &Path, checks: &BTreeMap<String, Check>, jobs: usize) -> Memo {
+    let runs = checks
+        .iter()
+        .filter_map(|(name, check)| parse(&check.args(name, false)[1..]).ok());
+    let all: BTreeSet<Asked> = runs.flat_map(|run| asked(&run)).collect();
+    let all: Vec<Asked> = all.into_iter().collect();
+    let next = AtomicUsize::new(0);
+    let memo = Mutex::new(Memo::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                while let Some(ask) = all.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    let found = answer(root, ask).map_err(|e| e.to_string());
+                    memo.lock().unwrap().insert(ask.clone(), found);
+                }
+            });
+        }
+    });
+    memo.into_inner().unwrap()
+}
+
+/// What `check` already worked out for this `run`, if it did.
+pub fn identity(handoff: &Path) -> Option<Identified> {
+    let text = std::fs::read(handoff.with_extension("identity")).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// Tells `check` what this `run` decided.
+pub fn report(handoff: &Path, event: &Event) {
+    if let Ok(text) = serde_json::to_vec(event) {
+        let _ = std::fs::write(handoff.with_extension("event"), text);
+    }
+}
+
+fn one(
+    root: &Path,
+    name: &str,
+    check: &Check,
+    shadow: bool,
+    memo: &Memo,
+    handoff: &PathBuf,
+) -> Done {
+    let args = check.args(name, shadow);
+    // Only a help: without it, the run reads its inputs itself and says why it
+    // could not.
+    if let Some(found) = parse(&args[1..])
+        .ok()
+        .and_then(|run| identify(&run, root, memo).ok())
+        .and_then(|found| serde_json::to_vec(&found).ok())
+    {
+        let _ = std::fs::write(handoff.with_extension("identity"), found);
+    }
     let output = std::env::current_exe().and_then(|tool| {
         Command::new(tool)
-            .args(check.args(name, shadow))
+            .args(args)
+            .env(HANDOFF, handoff)
             .current_dir(root)
             .stdin(Stdio::null())
             .output()
@@ -164,13 +232,9 @@ fn one(root: &Path, name: &str, check: &Check, shadow: bool) -> Done {
         }
         Err(e) => (false, format!("cannot start: {e}\n").into_bytes()),
     };
-    // Ours is the newest event of this check in this checkout.
-    let here = root.to_string_lossy();
-    let event = open_store().ok().and_then(|store| {
-        let mut events = store.events();
-        events.retain(|event| event.check == name && event.worktree == here);
-        events.pop()
-    });
+    let event: Option<Event> = std::fs::read(handoff.with_extension("event"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok());
     let decision = event.as_ref().map_or("ran", |event| &event.decision);
     let mut out = io::stdout().lock();
     if passed {
