@@ -627,7 +627,7 @@ fn an_observed_entry_works_as_written_and_sees_a_new_file() {
     let check = || repo.tool("a").arg("check").output().unwrap();
     let first = check();
     assert!(first.status.success(), "{}", said(&first));
-    let again = said(&check());
+    let again = String::from_utf8_lossy(&check().stdout).into_owned();
     assert!(again.contains("reused 1"), "{again}");
     fs::write(repo.at("a/list/new.txt"), "bad").unwrap();
     assert!(!check().status.success());
