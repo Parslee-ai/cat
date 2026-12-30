@@ -2,8 +2,8 @@
 //! work out again that main was broken before it arrived.
 
 use crate::fingerprint::Parts;
-use crate::git;
 use crate::record::Event;
+use crate::{git, Run};
 use std::collections::BTreeSet;
 
 /// What this checkout changed since it left the main branch, committed or not.
@@ -49,7 +49,7 @@ fn change() -> Option<Change> {
 }
 
 /// Says a failure is not this checkout's when it changed none of the inputs.
-pub fn explain(inputs: &Parts, declared: &[String], key: &str, events: &[Event]) -> Vec<String> {
+pub fn explain(inputs: &Parts, run: &Run, key: &str, events: &[Event]) -> Vec<String> {
     let mut said = Vec::new();
     let here = crate::worktree();
     let others: BTreeSet<&str> = events
@@ -64,6 +64,10 @@ pub fn explain(inputs: &Parts, declared: &[String], key: &str, events: &[Event])
             "the same inputs also failed in {count} other checkout{s}"
         ));
     }
+    // A command that asks Git about commits can fail for a change to any file.
+    if run.tools.iter().any(|tool| tool.starts_with("git ")) {
+        return said;
+    }
     let Some(change) = change() else {
         return said;
     };
@@ -72,7 +76,9 @@ pub fn explain(inputs: &Parts, declared: &[String], key: &str, events: &[Event])
         .paths
         .iter()
         .filter(|path| match path.strip_prefix(&prefix) {
-            Some(path) => inputs.contains_key(path) || removed(path, declared),
+            Some(path) => {
+                inputs.contains_key(path) || removed(path, &run.inputs) || listed(path, &run.names)
+            }
             None => false,
         })
         .collect();
@@ -96,6 +102,16 @@ pub fn explain(inputs: &Parts, declared: &[String], key: &str, events: &[Event])
         ));
     }
     said
+}
+
+/// Git's list does not say added or edited, so an edit there counts too:
+/// blaming this checkout less often than possible is the safe mistake.
+fn listed(path: &str, names: &[String]) -> bool {
+    names.iter().any(|folder| {
+        let folder = folder.trim_end_matches("/**").trim_end_matches('/');
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// A deleted file is in no list of today's inputs, but may have been one.

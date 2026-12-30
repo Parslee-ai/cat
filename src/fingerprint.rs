@@ -75,16 +75,59 @@ pub fn add_pattern(
         .iter()
         .position(|name| name.contains('*'))
         .unwrap_or(names.len());
-    let before = parts.len();
+    let mut found = Parts::new();
     walk_pattern(
         root,
         &names[..fixed].join("/"),
         &names[fixed..],
         skip,
-        parts,
+        &mut found,
     )?;
-    if parts.len() == before {
-        return Err(io::Error::other(format!("no new file matches {pattern}")));
+    if found.is_empty() {
+        return Err(io::Error::other(format!("no file matches {pattern}")));
+    }
+    parts.append(&mut found);
+    Ok(())
+}
+
+/// Adds which entries a folder holds, not what is in them. A command that
+/// lists a folder can read a file nobody had declared because it did not exist.
+pub fn add_names(root: &Path, folder: &str, skip: &[String], parts: &mut Parts) -> io::Result<()> {
+    let (top, below) = match folder.strip_suffix("/**") {
+        Some(top) => (top, true),
+        None => (folder.trim_end_matches('/'), false),
+    };
+    let mut names = Vec::new();
+    list(&root.join(top), "", below, skip, &mut names)
+        .map_err(|e| io::Error::new(e.kind(), format!("names of {top}: {e}")))?;
+    names.sort();
+    let fields: Vec<&[u8]> = names.iter().map(|name| name.as_bytes()).collect();
+    parts.insert(format!("names in {folder}"), digest(&fields));
+    Ok(())
+}
+
+fn list(
+    folder: &Path,
+    under: &str,
+    below: bool,
+    skip: &[String],
+    names: &mut Vec<String>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| io::Error::other("a file name is not UTF-8"))?;
+        if name == ".git" || skip.iter().any(|skipped| skipped == name) {
+            continue;
+        }
+        let is_folder = entry.file_type()?.is_dir();
+        let path = format!("{under}{name}{}", if is_folder { "/" } else { "" });
+        if is_folder && below {
+            list(&entry.path(), &path, below, skip, names)?;
+        }
+        names.push(path);
     }
     Ok(())
 }
@@ -152,7 +195,7 @@ fn step(
     Ok(())
 }
 
-fn name_matches(pattern: &str, name: &str) -> bool {
+pub fn name_matches(pattern: &str, name: &str) -> bool {
     let Some((start, rest)) = pattern.split_once('*') else {
         return pattern == name;
     };

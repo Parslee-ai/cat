@@ -2,7 +2,7 @@
 //! somebody wrote. macOS only: its sandbox needs no administrator rights.
 
 use crate::{worktree, Run};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 pub const AVAILABLE: bool = cfg!(target_os = "macos");
 const TOOL: &str = "/usr/bin/sandbox-exec";
+/// Python writes these beside what it imports.
+const SKIP: &str = "__pycache__";
 
 fn quoted(path: &Path) -> io::Result<String> {
     let path = path
@@ -30,7 +32,8 @@ fn top() -> io::Result<PathBuf> {
 }
 
 /// The command, allowed to read only its declared files of this repository.
-/// Folder listings and this computer's own network stay allowed.
+/// This computer's own network stays allowed, and so do folder listings:
+/// refusing those breaks programs that only ask where they are.
 pub fn enforced(run: &Run) -> io::Result<Command> {
     if !AVAILABLE {
         return Err(io::Error::other("only macOS is supported"));
@@ -105,10 +108,14 @@ fn literal(text: &str) -> String {
     out
 }
 
-/// Prints every file of this repository the command read, one a line.
+/// Prints what the command read, or the entry for `cat.toml` that says so.
 pub fn observe(args: &[String]) -> Result<ExitCode, String> {
-    let Some(("--", command)) = args.split_first().map(|(a, b)| (a.as_str(), b)) else {
-        return Err("inputs needs a command after --".into());
+    let (name, command) = match args {
+        [option, name, dashes, command @ ..] if option == "--toml" && dashes == "--" => {
+            (Some(name), command)
+        }
+        [dashes, command @ ..] if dashes == "--" => (None, command),
+        _ => return Err("use: cat-tool inputs [--toml <name>] -- <command>...".into()),
     };
     if command.is_empty() {
         return Err("inputs needs a command after --".into());
@@ -116,19 +123,103 @@ pub fn observe(args: &[String]) -> Result<ExitCode, String> {
     if !AVAILABLE {
         return Err("inputs works only on macOS".into());
     }
-    watch(command).map_err(|e| format!("cat-tool: {e}"))
+    watch(name, command).map_err(|e| format!("cat-tool: {e}"))
 }
 
-fn watch(command: &[String]) -> io::Result<ExitCode> {
+fn watch(name: Option<&String>, command: &[String]) -> io::Result<ExitCode> {
     let top = top()?;
     let folder = std::env::temp_dir().join(format!("cat-inputs-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
     let result = watch_in(&top, &folder.canonicalize()?, command);
     std::fs::remove_dir_all(&folder)?;
-    result
+    let (code, seen) = result?;
+    match name {
+        Some(name) => print!("{}", seen.entry(&top, name, command)?),
+        None => {
+            for path in &seen.files {
+                println!("{path}");
+            }
+            for path in &seen.folders {
+                println!("{path}/");
+            }
+            if seen.git {
+                eprintln!(
+                    "cat-tool: it also read Git's own files, so commits or the index are inputs"
+                );
+            }
+        }
+    }
+    Ok(code)
 }
 
-fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<ExitCode> {
+struct Seen {
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+    git: bool,
+}
+
+impl Seen {
+    /// A pattern replaces a list of files only where the command read most of
+    /// what the pattern names. Any other new file changes the folder's names.
+    fn entry(&self, top: &Path, name: &str, command: &[String]) -> io::Result<String> {
+        let parent = |path: &str| path.rsplit_once('/').map(|(folder, _)| folder.to_string());
+        let mut names = Vec::new();
+        let mut inputs = BTreeSet::new();
+        let mut left = self.files.clone();
+        let highest =
+            |folder: &&String| !parent(folder).is_some_and(|parent| self.folders.contains(&parent));
+        for folder in self.folders.iter().filter(highest) {
+            let inside = format!("{folder}/");
+            let deep = self.folders.iter().any(|other| other.starts_with(&inside));
+            names.push(if deep {
+                format!("{folder}/**")
+            } else {
+                folder.clone()
+            });
+            let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for file in left.iter().filter(|file| file.starts_with(&inside)) {
+                let direct = parent(file).as_ref() == Some(folder);
+                let last = file.rsplit('/').next().unwrap_or_default();
+                if let (Some((_, kind)), true) = (last.rsplit_once('.'), deep || direct) {
+                    kinds.entry(kind.into()).or_default().push(file.clone());
+                }
+            }
+            for (kind, files) in kinds {
+                let pattern = format!("{folder}/{}*.{kind}", if deep { "**/" } else { "" });
+                let mut all = BTreeMap::new();
+                let skip = [SKIP.to_string()];
+                crate::fingerprint::add_pattern(top, &pattern, &skip, &mut all)?;
+                if files.len() > 4 && files.len() * 2 > all.len() {
+                    for file in &files {
+                        left.remove(file);
+                    }
+                    inputs.insert(pattern);
+                }
+            }
+        }
+        inputs.extend(left);
+        if inputs.is_empty() {
+            return Err(io::Error::other("it read no file of this repository"));
+        }
+        let run = match command {
+            [shell, option, script] if shell.ends_with("sh") && option == "-c" => script.clone(),
+            _ => command.join(" "),
+        };
+        let list = |items: Vec<String>| toml::Value::from(items).to_string();
+        let mut out = format!("[check.{name}]\nrun = {}\n", toml::Value::from(run));
+        out += &format!("in = {}\n", list(inputs.into_iter().collect()));
+        if !names.is_empty() {
+            out += &format!("names = {}\nskip = [\"{SKIP}\"]\n", list(names));
+        }
+        if self.git {
+            out += "# It asks Git something. \"git ls-files\" covers which files exist, not commits.\n";
+            out += "tools = [\"git ls-files\"]\n";
+        }
+        Ok(out + "enforce = true\n")
+    }
+}
+
+fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<(ExitCode, Seen)> {
     let seen = folder.join("seen");
     let filter = |path: &Path| {
         let path = path.to_string_lossy().replace('\\', "\\\\");
@@ -170,20 +261,25 @@ fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<ExitCod
             .split_once(" allow file-read-data ")
             .and_then(|(_, path)| path.strip_prefix(&start));
         if let Some(path) = read {
-            if !top.join(path).is_dir() {
-                files.insert(path.to_string());
-            }
+            files.insert(path.to_string());
         }
     }
-    let git = files.iter().any(|path| path.starts_with(".git/"));
-    for path in files.iter().filter(|path| !path.starts_with(".git/")) {
-        println!("{path}");
-    }
-    if git {
-        eprintln!("cat-tool: it also read Git's own files, so commits and the index are inputs");
-    }
-    Ok(ExitCode::from(
-        u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
+    let git = files
+        .iter()
+        .any(|path| path == ".git" || path.starts_with(".git/"));
+    let (folders, files) = files
+        .into_iter()
+        .filter(|path| path != ".git" && !path.starts_with(".git/"))
+        .filter(|path| !path.split('/').any(|name| name == SKIP))
+        .partition(|path| top.join(path).is_dir());
+    let code = ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1));
+    Ok((
+        code,
+        Seen {
+            files,
+            folders,
+            git,
+        },
     ))
 }
 

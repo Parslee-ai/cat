@@ -22,6 +22,9 @@ cat-tool run <check> --in <path>... [options] -- <command>...
     Reuses an earlier pass with the same inputs, or runs the command.
     --in <path>      file or folder the command reads
                      or a quoted pattern: '*' in one name, '**' for folders
+    --names <folder> a folder it lists or searches: files added, removed or
+                     renamed there count, their contents do not. End it with
+                     /** to include the folders below
     --skip <name>    generated files to leave out of --in folders, e.g. __pycache__
     --out <path>     file or folder it writes, put back on reuse
     --env <name>     variable it reads (don't name secrets)
@@ -34,7 +37,9 @@ cat-tool check [name]...  Runs the checks declared in cat.toml, side by side,
     --jobs <n>       how many at once (4 by default)
     --shadow         run them all, and compare with what would have been reused
     --list           print them and run nothing
-cat-tool inputs -- <command>...  Runs it and lists the files it read (macOS)
+cat-tool inputs [--toml <name>] -- <command>...  Runs it and lists the files it
+                       read and the folders it listed, or prints them as an
+                       entry for cat.toml (macOS)
 cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
 cat-tool load [seconds]  Processor use by repository, across the whole machine
@@ -54,6 +59,7 @@ macro_rules! say {
 struct Run {
     check: String,
     inputs: Vec<String>,
+    names: Vec<String>,
     skip: Vec<String>,
     outputs: Vec<String>,
     env: Vec<String>,
@@ -89,6 +95,7 @@ fn parse(args: &[String]) -> Result<Run, String> {
     while let Some(arg) = rest.next() {
         let list = match arg.as_str() {
             "--in" => &mut run.inputs,
+            "--names" => &mut run.names,
             "--skip" => &mut run.skip,
             "--out" => &mut run.outputs,
             "--env" => &mut run.env,
@@ -114,7 +121,7 @@ fn parse(args: &[String]) -> Result<Run, String> {
             "run needs a check name, at least one --in, and a command after --\n\n{USAGE}"
         ));
     }
-    for path in run.inputs.iter().chain(&run.outputs) {
+    for path in run.inputs.iter().chain(&run.outputs).chain(&run.names) {
         let inside = Path::new(path)
             .components()
             .all(|part| matches!(part, Component::Normal(_)));
@@ -196,6 +203,9 @@ fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
         } else {
             fingerprint::add_path(root, path, &run.skip, &mut inputs)?;
         }
+    }
+    for folder in &run.names {
+        fingerprint::add_names(root, folder, &run.skip, &mut inputs)?;
     }
     let key = fingerprint::digest(&[
         run.check.as_bytes(),
@@ -345,7 +355,7 @@ fn execute(run: &Run) -> ExitCode {
     event.ran_ms = ran.ms;
     event.status = ran.status.into();
     if ran.status == "fail" {
-        for fact in blame::explain(&found.inputs, &run.inputs, &key, &events) {
+        for fact in blame::explain(&found.inputs, run, &key, &events) {
             say!("cat-tool: {} failed: {fact}", run.check);
         }
     }
@@ -395,9 +405,10 @@ fn save(
         return Err(io::Error::other("an input changed while it ran"));
     }
     let undetected = if run.enforce {
-        "files outside the repository, the clock and randomness are not detected"
+        "files outside the repository, folders it lists, files it only looks for, the clock \
+         and randomness are not detected"
     } else {
-        "undeclared files, network, clock and randomness are not detected"
+        "undeclared files and folders, network, clock and randomness are not detected"
     };
     let mut limits = vec![undetected.to_string()];
     if !run.skip.is_empty() {

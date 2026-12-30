@@ -585,3 +585,47 @@ fn inputs_lists_what_a_command_and_its_children_read() {
         said(&output)
     );
 }
+
+#[test]
+fn a_file_added_to_a_listed_folder_is_a_change_and_an_edit_there_is_not() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    fs::create_dir_all(repo.at("a/list/deep")).unwrap();
+    fs::write(repo.at("a/list/one"), "1").unwrap();
+    let reused = |options: &[&str]| said(&repo.run("a", options, "true")).contains("reused");
+    let (flat, deep) = (["--names", "list"], ["--names", "list/**"]);
+    assert!(!reused(&flat) && reused(&flat) && !reused(&deep) && reused(&deep));
+    fs::write(repo.at("a/list/one"), "2").unwrap();
+    assert!(reused(&flat) && reused(&deep));
+    fs::write(repo.at("a/list/deep/new"), "").unwrap();
+    assert!(reused(&flat) && !reused(&deep));
+    fs::write(repo.at("a/list/new"), "").unwrap();
+    assert!(!reused(&flat) && !reused(&deep));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_observed_entry_works_as_written_and_sees_a_new_file() {
+    let repo = Repo::on_main();
+    fs::create_dir_all(repo.at("a/list")).unwrap();
+    for name in 0..6 {
+        fs::write(repo.at(&format!("a/list/{name}.txt")), "good").unwrap();
+    }
+    let script = "! cat list/*.txt | grep -q bad";
+    let output = repo
+        .tool("a")
+        .args(["inputs", "--toml", "words", "--", "sh", "-c", script])
+        .output()
+        .unwrap();
+    let entry = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        entry.contains("in = [\"list/*.txt\"]\nnames = [\"list\"]"),
+        "{entry}{}",
+        said(&output)
+    );
+    fs::write(repo.at("a/cat.toml"), entry).unwrap();
+    let check = || repo.tool("a").arg("check").output().unwrap();
+    assert!(check().status.success() && said(&check()).contains("reused"));
+    fs::write(repo.at("a/list/new.txt"), "bad").unwrap();
+    assert!(!check().status.success());
+}

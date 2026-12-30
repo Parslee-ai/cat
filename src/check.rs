@@ -28,6 +28,9 @@ struct Check {
     run: String,
     #[serde(rename = "in")]
     inputs: Vec<String>,
+    /// Folders it lists: their file names count, not the contents.
+    #[serde(default)]
+    names: Vec<String>,
     #[serde(default)]
     skip: Vec<String>,
     #[serde(default)]
@@ -46,6 +49,7 @@ impl Check {
         let mut args = vec!["run".to_string(), name.to_string()];
         for (option, values) in [
             ("--in", &self.inputs),
+            ("--names", &self.names),
             ("--skip", &self.skip),
             ("--out", &self.out),
             ("--env", &self.env),
