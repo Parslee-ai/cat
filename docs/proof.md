@@ -33,3 +33,79 @@ It fails if any of these is missed. A failure is published here as well.
 
 It measures checks, not whether people and agents finish more work that stays
 correct. That needs use over weeks.
+
+# Results, 30 December 2026
+
+Two private repositories on one Mac that other agents were using at the time
+(load 11 to 51), so times vary; processor time varies less. Real merges, in
+order. "Rules" means the repository's own hand-written list of paths for each
+test. All arms ran at most four checks at once.
+
+- **A:** 105 checks, shell and Python, of a large Rust and Swift repository.
+  They have no hand-written rules.
+- **B:** 305 Node tests of database scripts, with hand-written rules.
+
+| Merges after the first | Everything | Rules | CAT |
+| --- | --- | --- | --- |
+| A: median time, 11 merges | 152 s | none | **43 s** |
+| A: slowest | 392 s | | 140 s |
+| A: processor time, all | 4,490 s | | 976 s |
+| B: median time, 14 merges | 47 s | **6.5 s** | 12.5 s |
+| B: slowest | 84 s | 73 s | 44 s |
+| B: processor time, all | 2,330 s | 621 s | 450 s |
+
+The first run, with nothing to reuse, costs more: 11% more processor time in A
+and 37% in B.
+
+## Against the criteria
+
+| Criterion | A | B |
+| --- | --- | --- |
+| Time, against the best alternative | met: 72% less | **missed**: about twice as long as the rules |
+| Processor time | met: 78% less | met: 28% less than the rules |
+| No wrong reuse | 1 mismatch in 982 reuses, see below | met: none in 4,181 |
+| Seeded faults | see below | see below |
+
+**By the rules set beforehand, A passes if the mismatch is accepted as noise,
+and B fails.** Where people already keep correct path rules, CAT is not faster
+on a typical change. It saves writing and maintaining them, and does better when
+a rule is so broad that it runs everything.
+
+**The mismatch.** One reused pass in A failed when run for real. The same check
+on the same commit then passed 75 times out of 75, so it answers differently for
+identical inputs. That commit's version of the check had a known race, since
+fixed, but the failing run's output was not kept, so the race is the likely
+cause and not a proven one. Two rounds of noise runs beforehand had missed it.
+
+**Real failures.** For 30 commits of A on which hosted CI failed, CAT decided
+what it would reuse after a pass at the commit they branched from. CI had
+recorded 17 failures of these checks. CAT would have run all 17 again, and
+reused none.
+
+**Planted faults.** The first set was planted only in declared inputs, which
+cannot show a missing one, so it is not counted. A second set edited, added,
+deleted or broke files chosen without looking at the declarations, and ran every
+check for real. SEEDED
+
+## What went wrong on the way
+
+- An early version missed files *added* to a folder that a check lists. Its
+  figures were too good and were thrown away.
+- A check that asks Git what is edited was first reused after an edit to a file
+  it had never read. Found by reasoning, not by the replay; now counted, and
+  tested.
+- Reading each input once for all checks, and answering reuse without starting a
+  process, were added after an earlier replay showed the overhead. All figures
+  above are from the version after both. Six of A's merges had not been replayed
+  for time before; the other five, and nine of B's, had.
+
+## Left out
+
+Nine checks of A and one of B: they failed in a scratch copy, needed the network
+or a full build, ran past the time limit, or read Git in a way that could not be
+declared. The checks chosen are therefore the easier ones. Checks in A take
+about a quarter of that repository's whole gate, so the gate as a whole gains
+less than the table shows.
+
+No compiled test suite was measured here. Nor does this show that people or
+agents finish more correct work: that needs weeks of use.
