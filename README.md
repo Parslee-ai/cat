@@ -7,7 +7,12 @@ the same facts. CAT gives a repository a memory of what has been established, so
 the next checkout, person or agent can start from it.
 
 This is the first piece: run a command once for each set of inputs, and let every
-worktree of the repository use the result. `cat-tool` is a placeholder name.
+worktree of the repository use the result. The command is `cat-tool`, because
+`cat` already means something in every shell.
+
+```sh
+cargo install --locked --git https://github.com/Parslee-ai/cat
+```
 
 ```sh
 cat-tool run lint --in src --in lint.toml --tool "lint --version" -- lint src
@@ -74,3 +79,7 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 - CAT keeps the five newest passes of each check. Removing the folder is always
   safe.
 - Inputs and outputs must be inside the folder the command runs in.
+
+## License
+
+[Apache-2.0](LICENSE)
