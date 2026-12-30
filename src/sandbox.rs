@@ -10,6 +10,11 @@ use std::time::{Duration, Instant};
 
 pub const AVAILABLE: bool = cfg!(target_os = "macos");
 const TOOL: &str = "/usr/bin/sandbox-exec";
+/// Nothing beyond this computer.
+const NETWORK: &str = "(deny network*)\
+    (allow network* (local unix-socket))(allow network-outbound (remote unix-socket))\
+    (allow network-bind network-inbound (local ip \"localhost:*\"))\
+    (allow network-outbound (remote ip \"localhost:*\"))";
 /// Python writes these beside what it imports.
 const SKIP: &str = "__pycache__";
 
@@ -40,12 +45,7 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
     }
     let top = top()?;
     let here = std::env::current_dir()?.canonicalize()?;
-    let mut rules = String::from(
-        "(version 1)(allow default)(deny network*)\
-         (allow network* (local unix-socket))(allow network-outbound (remote unix-socket))\
-         (allow network-bind network-inbound (local ip \"localhost:*\"))\
-         (allow network-outbound (remote ip \"localhost:*\"))",
-    );
+    let mut rules = format!("(version 1)(allow default){NETWORK}");
     rules += &format!(
         "(deny file-read-data (require-all (subpath {}) (vnode-type REGULAR-FILE)))",
         quoted(&top)?
@@ -130,7 +130,7 @@ fn watch(name: Option<&String>, command: &[String]) -> io::Result<ExitCode> {
     let top = top()?;
     let folder = std::env::temp_dir().join(format!("cat-inputs-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
-    let result = watch_in(&top, &folder.canonicalize()?, command);
+    let result = watch_in(&top, &folder.canonicalize()?, name.is_some(), command);
     std::fs::remove_dir_all(&folder)?;
     let (code, seen) = result?;
     match name {
@@ -142,7 +142,7 @@ fn watch(name: Option<&String>, command: &[String]) -> io::Result<ExitCode> {
             for path in &seen.folders {
                 println!("{path}/");
             }
-            if seen.git {
+            if !seen.git.is_empty() {
                 eprintln!(
                     "cat-tool: it also read Git's own files, so commits or the index are inputs"
                 );
@@ -155,7 +155,8 @@ fn watch(name: Option<&String>, command: &[String]) -> io::Result<ExitCode> {
 struct Seen {
     files: BTreeSet<String>,
     folders: BTreeSet<String>,
-    git: bool,
+    /// Git's own files, from `.git`.
+    git: BTreeSet<String>,
 }
 
 impl Seen {
@@ -176,6 +177,29 @@ impl Seen {
             any = Some(true);
         }
         Ok(any)
+    }
+
+    /// The answers from Git that the files it read can give: the index holds
+    /// which files exist, and objects and references hold commits.
+    fn asked(&self) -> Vec<String> {
+        let read = |part: &str| self.git.iter().any(|path| path.starts_with(part));
+        let mut asked = Vec::new();
+        // In a linked worktree `.git` is a file, and what Git read is unseen.
+        let unseen = !self.git.is_empty() && !read(".git/");
+        if unseen || read(".git/index") || read(".git/info") {
+            asked.push("git ls-files".to_string());
+        }
+        let commits = [".git/objects", ".git/refs", ".git/packed-refs", ".git/logs"];
+        if unseen || commits.into_iter().any(read) {
+            asked.push("git rev-parse HEAD".into());
+            if crate::git(&["rev-parse", "--verify", "origin/main"]).is_some() {
+                asked.push("git merge-base HEAD origin/main".into());
+            }
+        }
+        if asked.is_empty() && !self.git.is_empty() {
+            asked.push("git config --local --get core.repositoryformatversion".into());
+        }
+        asked
     }
 
     /// A pattern replaces a list of files only where the command read most of
@@ -236,15 +260,20 @@ impl Seen {
         if !names.is_empty() {
             out += &format!("names = {}\nskip = [\"{SKIP}\"]\n", list(names));
         }
-        if self.git {
-            out += "# It asks Git something. \"git ls-files\" covers which files exist, not commits.\n";
-            out += "tools = [\"git ls-files\"]\n";
+        let tools = self.asked();
+        if !tools.is_empty() {
+            out += &format!("tools = {}\n", list(tools));
         }
         Ok(out + "enforce = true\n")
     }
 }
 
-fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<(ExitCode, Seen)> {
+fn watch_in(
+    top: &Path,
+    folder: &Path,
+    enforce: bool,
+    command: &[String],
+) -> io::Result<(ExitCode, Seen)> {
     let seen = folder.join("seen");
     let filter = |path: &Path| {
         let path = path.to_string_lossy().replace('\\', "\\\\");
@@ -265,7 +294,9 @@ fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<(ExitCo
         // the command began and had caught up after it ended.
         mark(folder, &seen, "before")?;
         let rules = format!(
-            "(version 1)(allow default)(allow file-read-data (subpath {}) (with report))",
+            "(version 1)(allow default){}(allow file-read-data (subpath {}) (with report))",
+            // The entry says the network is refused, so it is refused here too.
+            if enforce { NETWORK } else { "" },
             quoted(top)?
         );
         let status = Command::new(TOOL)
@@ -291,12 +322,11 @@ fn watch_in(top: &Path, folder: &Path, command: &[String]) -> io::Result<(ExitCo
             files.insert(path.to_string());
         }
     }
-    let git = files
-        .iter()
-        .any(|path| path == ".git" || path.starts_with(".git/"));
+    let own = |path: &String| path.starts_with(".git/") || path.trim_matches('"') == ".git";
+    let git = files.iter().filter(|path| own(path)).cloned().collect();
     let (folders, files) = files
         .into_iter()
-        .filter(|path| path != ".git" && !path.starts_with(".git/"))
+        .filter(|path| !own(path))
         .filter(|path| !path.split('/').any(|name| name == SKIP))
         .partition(|path| top.join(path).is_dir());
     let code = ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1));

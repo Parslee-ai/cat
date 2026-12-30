@@ -632,3 +632,28 @@ fn an_observed_entry_works_as_written_and_sees_a_new_file() {
     fs::write(repo.at("a/list/new.txt"), "bad").unwrap();
     assert!(!check().status.success());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_observed_entry_names_what_the_command_asked_git() {
+    let repo = Repo::on_main();
+    for (script, listed, commits) in [
+        ("cat src/x; git ls-files", true, false),
+        ("cat src/x; git log -p", false, true),
+        ("cat src/x", false, false),
+    ] {
+        let output = repo
+            .tool("a")
+            .args(["inputs", "--toml", "x", "--", "sh", "-c", script])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(text.contains("in = "), "{script}: {text}{}", said(&output));
+        let tools = text
+            .lines()
+            .find(|line| line.starts_with("tools"))
+            .unwrap_or("");
+        assert_eq!(tools.contains("git ls-files"), listed, "{text}");
+        assert_eq!(tools.contains("git rev-parse HEAD"), commits, "{text}");
+    }
+}
