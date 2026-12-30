@@ -114,8 +114,8 @@ this is weaker evidence than CI's failures.
   replayed before.
 
 - An enforced check that asks Git for edits and commits could, for some hours, read
-  files Git does not track, and an edit to one was missed. A reviewer found it. No
-  result above had such a file. Those files are now refused, and all 105 checks of
+  files Git does not track, and an edit to one was missed. A reviewer found it. In
+  the replays the only such files were the planted ones. Those files are now refused, and all 105 checks of
   A still pass.
 
 ## In use
