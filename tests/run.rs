@@ -784,6 +784,7 @@ fn a_check_of_what_a_branch_changed_may_read_whatever_it_changed() {
     let output = repo.run("a", &options, "cat docs");
     assert!(!output.status.success(), "docs does not exist yet");
     fs::write(repo.at("a/docs"), "new").unwrap();
+    git_in(&repo, "a", &["add", "docs"]);
     assert!(repo.run("a", &options, "cat docs").status.success());
 }
 
