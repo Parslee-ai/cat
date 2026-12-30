@@ -625,7 +625,10 @@ fn an_observed_entry_works_as_written_and_sees_a_new_file() {
     );
     fs::write(repo.at("a/cat.toml"), entry).unwrap();
     let check = || repo.tool("a").arg("check").output().unwrap();
-    assert!(check().status.success() && said(&check()).contains("reused"));
+    let first = check();
+    assert!(first.status.success(), "{}", said(&first));
+    let again = said(&check());
+    assert!(again.contains("reused 1"), "{again}");
     fs::write(repo.at("a/list/new.txt"), "bad").unwrap();
     assert!(!check().status.success());
 }
