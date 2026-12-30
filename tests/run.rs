@@ -786,3 +786,38 @@ fn a_check_of_what_a_branch_changed_may_read_whatever_it_changed() {
     fs::write(repo.at("a/docs"), "new").unwrap();
     assert!(repo.run("a", &options, "cat docs").status.success());
 }
+
+#[test]
+fn a_check_that_both_passed_and_failed_on_the_same_inputs_always_runs() {
+    let repo = Repo::on_main();
+    let flag = repo.at("flag");
+    let toml = format!(
+        "[check.x]\nrun = \"test ! -e '{}'\"\nin = [\"src\"]\n",
+        flag.display()
+    );
+    fs::write(repo.at("a/cat.toml"), toml).unwrap();
+    let check = |options: &[&str]| {
+        let output = repo.tool("a").arg("check").args(options).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    assert!(check(&[]).contains("ran 1, reused 0"));
+    assert!(check(&[]).contains("ran 0, reused 1"));
+    fs::write(&flag, "").unwrap();
+    assert!(check(&["--shadow"]).contains("FAIL"));
+    fs::remove_file(&flag).unwrap();
+    assert!(check(&[]).contains("ran 1, reused 0"));
+    assert!(check(&[]).contains("ran 1, reused 0"));
+}
+
+#[test]
+fn a_reused_check_puts_its_output_back() {
+    let repo = Repo::on_main();
+    let toml = "[check.x]\nrun = \"cp src/x made\"\nin = [\"src\"]\nout = [\"made\"]\n";
+    fs::write(repo.at("a/cat.toml"), toml).unwrap();
+    let check = || repo.tool("a").arg("check").output().unwrap();
+    assert!(check().status.success());
+    let made = fs::read(repo.at("a/made")).unwrap();
+    fs::remove_file(repo.at("a/made")).unwrap();
+    assert!(String::from_utf8_lossy(&check().stdout).contains("reused 1"));
+    assert_eq!(fs::read(repo.at("a/made")).unwrap(), made);
+}

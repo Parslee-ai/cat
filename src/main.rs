@@ -325,22 +325,7 @@ fn execute(run: &Run) -> ExitCode {
         Ok(store) => store,
         Err(e) => return run_unsaved(run, &e),
     };
-    let mut event = Event {
-        schema: SCHEMA,
-        at_ms: now(),
-        check: run.check.clone(),
-        key: String::new(),
-        worktree: worktree(),
-        decision: "ran".into(),
-        status: "pass".into(),
-        reason: String::new(),
-        waited_ms: 0,
-        ran_ms: 0,
-        avoided_ms: 0,
-        shadow: run.shadow,
-        agreed: None,
-        unknown: false,
-    };
+    let mut event = blank(run, worktree());
     let known = handoff.as_deref().and_then(check::identity);
     let found = match known.map_or_else(|| identify(run, &root, &Memo::new()), Ok) {
         Ok(identity) => identity,
@@ -373,17 +358,14 @@ fn execute(run: &Run) -> ExitCode {
         .any(|event| event.key == key && event.status == "fail");
     let mixed = stored
         .as_ref()
-        .is_some_and(|record| failed_before || record.validity == Validity::Invalid);
+        .is_some_and(|record| is_mixed(record, failed_before));
     event.reason = match &stored {
         Some(_) if mixed => {
             "these inputs have both passed and failed, so they are never reused".into()
         }
         Some(record) if run.shadow => format!("shadow: {} would be reused", describe(record)),
-        Some(record) => match store.restore(&key, &root, record) {
+        Some(record) => match reuse(&store, &root, record, &mut event) {
             Ok(()) => {
-                event.decision = "reused".into();
-                event.avoided_ms = record.provenance.duration_ms;
-                event.reason = format!("same command, tools and inputs as {}", describe(record));
                 say!("cat-tool: {} reused: {}", run.check, event.reason);
                 log(&store, &event);
                 return ExitCode::SUCCESS;
@@ -436,6 +418,63 @@ fn execute(run: &Run) -> ExitCode {
     }
     log(&store, &event);
     exit(ran.code)
+}
+
+fn blank(run: &Run, worktree: String) -> Event {
+    Event {
+        schema: SCHEMA,
+        at_ms: now(),
+        check: run.check.clone(),
+        key: String::new(),
+        worktree,
+        decision: "ran".into(),
+        status: "pass".into(),
+        reason: String::new(),
+        waited_ms: 0,
+        ran_ms: 0,
+        avoided_ms: 0,
+        shadow: run.shadow,
+        agreed: None,
+        unknown: false,
+    }
+}
+
+fn is_mixed(record: &Record, failed_before: bool) -> bool {
+    failed_before || record.validity == Validity::Invalid
+}
+
+fn reuse(store: &Store, root: &Path, record: &Record, event: &mut Event) -> io::Result<()> {
+    store.restore(&event.key, root, record)?;
+    event.decision = "reused".into();
+    event.avoided_ms = record.provenance.duration_ms;
+    event.reason = format!("same command, tools and inputs as {}", describe(record));
+    Ok(())
+}
+
+/// Answers a check without starting a process for it, when an earlier pass can.
+/// `None` leaves everything to `execute`, which decides again.
+fn answered(
+    run: &Run,
+    store: &Store,
+    (root, worktree): (&Path, &str),
+    key: &str,
+    failed_before: bool,
+) -> Option<Event> {
+    if run.shadow {
+        return None;
+    }
+    let mut event = blank(run, worktree.into());
+    event.key = key.into();
+    let asked = Instant::now();
+    let _lock = store.lock(key).ok()?;
+    event.waited_ms = asked.elapsed().as_millis() as u64;
+    let record = store.get(key)?;
+    if is_mixed(&record, failed_before) {
+        return None;
+    }
+    reuse(store, root, &record, &mut event).ok()?;
+    store.log(&event).ok()?;
+    Some(event)
 }
 
 fn log(store: &Store, event: &Event, handoff: Option<&Path>) {

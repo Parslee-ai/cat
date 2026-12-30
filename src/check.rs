@@ -1,9 +1,12 @@
 //! Every check a repository declares in `cat.toml`, side by side.
 
 use crate::record::Event;
-use crate::{answer, asked, identify, open_store, parse, worktree, Asked, Identified, Memo};
+use crate::store::Store;
+use crate::{
+    answer, answered, asked, identify, open_store, parse, worktree, Asked, Identified, Memo,
+};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -128,7 +131,14 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     let start = Instant::now();
     let mut queue: Vec<(&String, &Check)> = checks.iter().collect();
     // The slowest first, so a long one is not left to run alone at the end.
-    let past = open_store().map(|store| store.events()).unwrap_or_default();
+    let store = open_store().ok();
+    let past = store.as_ref().map(Store::events).unwrap_or_default();
+    let failed: HashSet<&str> = past
+        .iter()
+        .filter(|event| event.status == "fail")
+        .map(|event| event.key.as_str())
+        .collect();
+    let here = worktree();
     let usual: BTreeMap<&str, u64> = past
         .iter()
         .filter(|event| event.decision == "ran")
@@ -153,7 +163,31 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                     break;
                 };
                 let handoff = folder.join(turn.to_string());
-                let result = one(root, name, check, shadow, &memo, &handoff);
+                let args = check.args(name, shadow);
+                // Only a help: without it, the run reads its inputs itself and
+                // says why it could not.
+                let known = parse(&args[1..])
+                    .ok()
+                    .and_then(|run| Some((identify(&run, root, &memo).ok()?, run)));
+                let reused =
+                    known
+                        .as_ref()
+                        .zip(store.as_ref())
+                        .and_then(|((found, run), store)| {
+                            let failed = failed.contains(found.key.as_str());
+                            answered(run, store, (root, &here), &found.key, failed)
+                        });
+                let result = match reused {
+                    Some(event) => {
+                        let _ = writeln!(io::stdout(), "pass  reused {name}");
+                        Done {
+                            name: name.to_string(),
+                            passed: true,
+                            event: Some(event),
+                        }
+                    }
+                    None => one(root, name, &args, known.map(|(found, _)| found), &handoff),
+                };
                 done.lock().unwrap().push(result);
             });
         }
@@ -201,19 +235,11 @@ pub fn report(handoff: &Path, event: &Event) {
 fn one(
     root: &Path,
     name: &str,
-    check: &Check,
-    shadow: bool,
-    memo: &Memo,
+    args: &[String],
+    known: Option<Identified>,
     handoff: &PathBuf,
 ) -> Done {
-    let args = check.args(name, shadow);
-    // Only a help: without it, the run reads its inputs itself and says why it
-    // could not.
-    if let Some(found) = parse(&args[1..])
-        .ok()
-        .and_then(|run| identify(&run, root, memo).ok())
-        .and_then(|found| serde_json::to_vec(&found).ok())
-    {
+    if let Some(found) = known.and_then(|found| serde_json::to_vec(&found).ok()) {
         let _ = std::fs::write(handoff.with_extension("identity"), found);
     }
     let output = std::env::current_exe().and_then(|tool| {
