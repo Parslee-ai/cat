@@ -85,10 +85,9 @@ reused none.
 **Planted faults.** The first set was planted only in declared inputs, which
 cannot show a missing one, so it is not counted. A second set edited, added,
 deleted or broke files chosen without looking at the declarations, and ran every
-check for real. In 24 cases
-CAT would have reused 5,574 passes. Ten checks really failed; it would have run
-all ten. Most random edits break nothing, so this is weaker evidence than CI's
-failures.
+check for real. In 24 cases CAT would have reused 5,574 passes. Ten checks
+really failed; it would have run all ten. Most random edits break nothing, so
+this is weaker evidence than CI's failures.
 
 ## What went wrong on the way
 
@@ -98,16 +97,18 @@ failures.
   it had never read. Found by reasoning, not by the replay; now counted, and
   tested.
 - Reading each input once for all checks, and answering reuse without starting a
-  process, were added after an earlier replay showed the overhead. All figures
-  above are from the version after both. Five of A's eleven
-merges and five of B's fourteen had not been replayed before.
+  process, were added after an earlier replay showed the overhead. The table and
+  the planted faults are from the version after both. The comparison with CI's
+  failures is from one before the last two changes, which reused no less often
+  than now. Five of A's eleven merges and five of B's fourteen had not been
+  replayed before.
 
 ## Left out
 
 Seven checks of A and one of B: they failed in a scratch copy, ran past the time
-limit, or could not be declared exactly. The checks chosen are therefore the easier ones. Checks in A take
-about a quarter of that repository's whole gate, so the gate as a whole gains
-less than the table shows.
+limit, or could not be declared exactly. The checks chosen are therefore the
+easier ones. A's 105 take about a quarter of that repository's whole gate, so
+the gate as a whole gains less than the table shows.
 
 No compiled test suite was measured here. Nor does this show that people or
 agents finish more correct work: that needs weeks of use.
