@@ -39,6 +39,34 @@ fn top() -> io::Result<PathBuf> {
     Path::new(&top).canonicalize()
 }
 
+/// What no answer about commits and edits covers: files Git does not track,
+/// ignored ones too, and the contents of submodules.
+fn unsettled(top: &Path) -> io::Result<Vec<String>> {
+    let list = |options: &[&str]| -> io::Result<String> {
+        let output = Command::new("git")
+            .args(["ls-files", "-z"])
+            .args(options)
+            .current_dir(top)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other("Git cannot say which files it tracks"));
+        }
+        String::from_utf8(output.stdout).map_err(|_| io::Error::other("a path is not UTF-8"))
+    };
+    let untracked = list(&["--others", "--directory"])?;
+    let mut found: Vec<String> = untracked
+        .split_terminator('\0')
+        .map(|path| path.trim_end_matches('/').to_string())
+        .collect();
+    let tracked = list(&["--stage"])?;
+    let submodules = tracked
+        .split_terminator('\0')
+        .filter(|line| line.starts_with("160000 "))
+        .filter_map(|line| Some(line.split_once('\t')?.1.to_string()));
+    found.extend(submodules);
+    Ok(found)
+}
+
 /// The command, allowed to read only its declared files of this repository.
 /// This computer's own network stays allowed, and so do folder listings:
 /// refusing those breaks programs that only ask where they are.
@@ -53,6 +81,17 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
         "(deny file-read-data (require-all (subpath {}) (vnode-type REGULAR-FILE)))",
         quoted(&top)?
     );
+    // A command that looks at what a branch changed reads other files each time.
+    let settled = |line: &str| run.tools.iter().any(|tool| tool == line);
+    if settled(COMMIT) && settled(EDITS) {
+        rules += &format!("(allow file-read-data (subpath {}))", quoted(&top)?);
+        for path in unsettled(&top)? {
+            rules += &format!(
+                "(deny file-read-data (require-all (subpath {}) (vnode-type REGULAR-FILE)))",
+                quoted(&top.join(path))?
+            );
+        }
+    }
     for path in run.inputs.iter().chain(&run.outputs) {
         let path = path.trim_end_matches('/');
         let rule = match path.split_once('*') {
@@ -60,11 +99,6 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
             Some(_) => format!("(regex #\"{}\")", pattern(&here, path)?),
         };
         rules += &format!("(allow file-read-data {rule})");
-    }
-    // A command that looks at what a branch changed reads other files each time.
-    let settled = |line: &str| run.tools.iter().any(|tool| tool == line);
-    if settled(COMMIT) && settled(EDITS) {
-        rules += &format!("(allow file-read-data (subpath {}))", quoted(&top)?);
     }
     // Git's own files hold more than a list can name, so each kind stays
     // refused until the caller names an answer from Git that it can give.

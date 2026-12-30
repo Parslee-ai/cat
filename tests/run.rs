@@ -821,3 +821,50 @@ fn a_reused_check_puts_its_output_back() {
     assert!(String::from_utf8_lossy(&check().stdout).contains("reused 1"));
     assert_eq!(fs::read(repo.at("a/made")).unwrap(), made);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_git_does_not_track_is_refused_until_declared() {
+    let repo = Repo::on_main();
+    fs::write(repo.at("a/.gitignore"), "ignored\n").unwrap();
+    git_in(&repo, "a", &["add", ".gitignore"]);
+    git_in(
+        &repo,
+        "a",
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "i",
+        ],
+    );
+    fs::create_dir(repo.at("a/new")).unwrap();
+    for file in ["ignored", "untracked", "new/file"] {
+        fs::write(repo.at("a").join(file), "good").unwrap();
+        let mut options = vec![
+            "--enforce",
+            "--tool",
+            "git rev-parse HEAD",
+            "--tool",
+            "git diff HEAD",
+        ];
+        let script = format!("cat src/x && grep -q good {file}");
+        assert!(
+            !repo.run("a", &options, &script).status.success(),
+            "{file} was read undeclared"
+        );
+        options.extend(["--in", file]);
+        assert!(
+            repo.run("a", &options, &script).status.success(),
+            "{file} was declared"
+        );
+        fs::write(repo.at("a").join(file), "bad").unwrap();
+        assert!(
+            !repo.run("a", &options, &script).status.success(),
+            "{file}: the edit was hidden"
+        );
+    }
+}
