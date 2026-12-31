@@ -115,6 +115,18 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
     check("PriceTests", true, "the other 9 files were not compiled");
     project.write("Tests/Other1Tests.cs", "namespace T; class Other1Tests { }");
 
+    // Another choice of tests compiles those, and nothing they rely on again.
+    let app = || {
+        let folder = project.0.join("App/obj/Debug");
+        let built = fs::read_dir(folder).unwrap().flatten().next().unwrap();
+        let built = fs::metadata(built.path().join("App.dll")).unwrap();
+        built.modified().unwrap()
+    };
+    let before = app();
+    check("Other2Tests", true, "compiling the 2 of 12 files");
+    check("PriceTests", true, narrowed);
+    assert_eq!(app(), before, "the application was compiled again");
+
     // Kept whole: this one counts the tests it was compiled with.
     check(
         "CountTests",
