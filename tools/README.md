@@ -199,7 +199,12 @@ miss indirect dependencies. A score gives no correctness evidence. Always
 check a proposed landing group in full, including zero-overlap changes.
 
 Ranking automatically indexes committed Rust and C# changes across linked
-worktrees. Each call resolves refs and fork points again. The index remembers
+worktrees. Each call resolves refs together and walks the history outside
+the base once. CAT uses pairwise Git checks when the walk exceeds 4,096
+commits or cannot establish a single fork point for a head. A landed head
+or ambiguous merge base still stops ranking. See the [full CLI benchmark](../bench/swarm/README.md#end-to-end-ranking-cli).
+
+The index remembers
 the changed paths for each language and commit pair, then reuses identifiers
 for identical before/after file modes and blob IDs, even on a revised branch.
 Scores and screening decisions are always computed for the current group.
