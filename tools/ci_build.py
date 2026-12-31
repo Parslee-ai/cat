@@ -15,7 +15,9 @@ WORKFLOW = ".github/workflows/test.yml"
 
 
 def api(path):
-    return subprocess.check_output(["gh", "api", f"repos/{REPO}/actions/{path}"])
+    return subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/{path}"]
+    )
 
 
 def candidate(run, artifacts, run_id, name):
@@ -55,7 +57,7 @@ def verified(data, item, commit, name):
         raise ValueError("archive mismatch")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         if sorted(archive.namelist()) != ["build.json", "cat-tool"]:
-            raise ValueError("unexpected archive members")
+            raise ValueError("expected exactly build.json and cat-tool in the archive")
         if (
             archive.getinfo("build.json").file_size > 8192
             or archive.getinfo("cat-tool").file_size > 64 * 1024**2
@@ -119,4 +121,16 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        subprocess.CalledProcessError,
+        zipfile.BadZipFile,
+    ) as error:
+        raise SystemExit(
+            f"CI build unavailable ({error}). Use the ordinary build."
+        ) from None
