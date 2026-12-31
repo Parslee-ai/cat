@@ -1,0 +1,75 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from fixture import fixture, EDITS
+from replay import git, replay
+
+
+class ReplayTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        fixture(self.root, "rust")
+
+    def run_checks(self, script, **kwargs):
+        return replay(
+            self.root,
+            "base",
+            list(EDITS["rust"]),
+            [sys.executable, "-c", script],
+            **kwargs,
+        )
+
+    def test_isolation_and_sharing(self):
+        dirty = self.root / "caller.rs"
+        dirty.write_text("uncommitted")
+        for shared, count in [(False, 12), (True, 7)]:
+            data = self.run_checks("print('PASS')", share=shared)
+            self.assertEqual(len(data["runs"]), count)
+            self.assertEqual([x["result"] for x in data["cases"]], ["pass"] * 3)
+            self.assertEqual(dirty.read_text(), "uncommitted")
+            self.assertEqual(git(self.root, "worktree", "list").stdout.count("\n"), 1)
+
+    def test_no_proof(self):
+        for command in ["pass", "print('FAIL E'); exit(1)", "exit(2)"]:
+            data = self.run_checks(command)
+            self.assertTrue(
+                all(x["result"] == "inconclusive-controls" for x in data["cases"])
+            )
+
+    def test_flaky_combination(self):
+        marker = self.root.parent / (self.root.name + ".once")
+        self.addCleanup(marker.unlink, missing_ok=True)
+        data = self.run_checks(f"""from pathlib import Path
+p=Path({str(marker)!r})
+if not p.exists() and Path('caller.rs').read_text() and 'currency' in Path('api.rs').read_text():
+    p.touch()
+    print('FAIL E')
+    exit(1)
+print('PASS')""")
+        self.assertEqual(data["cases"][0]["result"], "inconclusive-repeat")
+
+    def test_same_file_conflict(self):
+        git(self.root, "checkout", "--detach", "base")
+        (self.root / "api.rs").write_text("pub fn other() {}")
+        git(
+            self.root,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qam",
+            "clash",
+        )
+        report = replay(self.root, "base", ["HEAD", "api.rs"], ["false"])
+        self.assertEqual(report["cases"][0]["result"], "merge-conflict")
+        self.assertFalse(report["runs"])
+
+
+if __name__ == "__main__":
+    unittest.main()
