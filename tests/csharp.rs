@@ -247,5 +247,23 @@ fn an_edit_during_the_run_is_not_missed() {
     );
     let (passed, text) = project.slice("HiddenTests");
     assert!(text.contains("files changed meanwhile"), "{text}");
-    assert!(!passed, "{text}");
+    assert!(!passed && !text.contains("running it as it is"), "{text}");
+
+    // In a file it does compile, after it was compiled, leaving no other trace.
+    project.write("Tests/Policy.cs", "namespace T; class Policy { }");
+    project.write(
+        "Tests/Fee.cs",
+        "namespace T; static class Fee { public static int Of = 100; }",
+    );
+    project.write(
+        "edit.cs",
+        "namespace T; static class Fee { public static int Of = 750; }",
+    );
+    project.write(
+        "Tests/Directory.Build.targets",
+        "<Project><Target Name=\"Edit\" AfterTargets=\"CoreCompile\"><Copy SourceFiles=\"../edit.cs\" DestinationFiles=\"Fee.cs\" /></Target></Project>",
+    );
+    let (passed, text) = project.slice("HiddenTests");
+    assert!(text.contains("files changed meanwhile"), "{text}");
+    assert!(!passed && text.contains("Failed!"), "{text}");
 }
