@@ -14,7 +14,7 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
-from cohort import digest, execute  # noqa: E402
+from cohort import cpu, digest, execute  # noqa: E402
 
 
 def fingerprint(root):
@@ -41,7 +41,8 @@ def fingerprint(root):
 
 
 class Admission:
-    def __init__(self, bundle, limit, emit):
+    def __init__(self, bundle, limit, emit, *, independent=False):
+        self.independent = independent
         self.bundle = bundle
         self.limit = limit
         self.emit = emit
@@ -76,16 +77,21 @@ class Admission:
         if self.disabled or event["bundle"] != self.bundle:
             return self.emit(id=key, status="stale")
         for run, (names, members) in self.running.items():
-            if name in names:
+            if not self.independent and name in names:
                 members[key] = name
                 return self.emit(id=key, status="joined", run=run)
         self.pending[key] = name
         self.emit(id=key, status="queued")
 
     def start(self):
-        names = list(dict.fromkeys(self.pending.values()))[: self.limit]
-        selected = set(names)
-        members = {k: v for k, v in self.pending.items() if v in selected}
+        if self.independent:
+            key = next(iter(self.pending))
+            members = {key: self.pending[key]}
+            names = [self.pending[key]]
+        else:
+            names = list(dict.fromkeys(self.pending.values()))[: self.limit]
+            selected = set(names)
+            members = {k: v for k, v in self.pending.items() if v in selected}
         for k in members:
             del self.pending[k]
         run = next(self.ids)
@@ -93,7 +99,7 @@ class Admission:
         self.emit(run=run, status="admitted", tests=names, requests=list(members))
         return run, names
 
-    def finish(self, run, status):
+    def finish(self, run, status, **metrics):
         names, members = self.running.pop(run)
         if status == "stale":
             self.disabled = True
@@ -102,7 +108,7 @@ class Admission:
             self.pending.clear()
         if self.disabled:
             status = "stale"
-        self.emit(run=run, status="finished", outcome=status, tests=names)
+        self.emit(run=run, status="finished", outcome=status, tests=names, **metrics)
         for key, name in members.items():
             self.emit(id=key, test=name, run=run, status=status)
 
@@ -126,6 +132,21 @@ def verify(args, bundle, names):
     return result if fingerprint(args.root) == bundle else "stale"
 
 
+def measured(args, bundle, names, started):
+    # One task at a time in each process. A thread pool would count other
+    # workers' children in these deltas, sometimes several times.
+    begin = time.monotonic()
+    before = cpu()
+    driver = time.process_time()
+    status = verify(args, bundle, names)
+    return status, dict(
+        started=begin - started,
+        ended=time.monotonic() - started,
+        child_cpu=cpu() - before,
+        worker_cpu=time.process_time() - driver,
+    )
+
+
 def serve(args):
     started = time.monotonic()
     bundle = fingerprint(args.root)
@@ -136,7 +157,7 @@ def serve(args):
             json.dumps(dict(seconds=time.monotonic() - started, **fields)), flush=True
         )
 
-    state = Admission(bundle, args.limit, emit)
+    state = Admission(bundle, args.limit, emit, independent=args.independent)
 
     def read():
         try:
@@ -150,9 +171,20 @@ def serve(args):
             events.put(("end", None))
 
     threading.Thread(target=read, daemon=True).start()
-    emit(status="ready", bundle=bundle)
+    emit(
+        status="ready", bundle=bundle, metered=args.meter, independent=args.independent
+    )
     ended = False
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    if args.meter:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        executor = ProcessPoolExecutor(
+            max_workers=args.jobs, mp_context=multiprocessing.get_context("spawn")
+        )
+    else:
+        executor = ThreadPoolExecutor(max_workers=args.jobs)
+    with executor as pool:
         while not ended or state.running or state.pending:
             kind, value = events.get()
             if kind == "end":
@@ -161,10 +193,19 @@ def serve(args):
                 state.request(value)
             else:
                 run, future = value
-                state.finish(run, "stale" if future.exception() else future.result())
+                if future.exception():
+                    state.finish(run, "stale")
+                elif args.meter:
+                    status, metrics = future.result()
+                    state.finish(run, status, **metrics)
+                else:
+                    state.finish(run, future.result())
             while state.pending and len(state.running) < args.jobs:
                 run, names = state.start()
-                task = pool.submit(verify, args, bundle, names)
+                if args.meter:
+                    task = pool.submit(measured, args, bundle, names, started)
+                else:
+                    task = pool.submit(verify, args, bundle, names)
                 task.add_done_callback(lambda f, r=run: events.put(("done", (r, f))))
 
 
@@ -176,7 +217,17 @@ if __name__ == "__main__":
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--limit", type=int, default=1)
     p.add_argument("--timeout", type=int, default=120)
+    p.add_argument(
+        "--meter", action="store_true", help="measure CPU in isolated worker processes"
+    )
+    p.add_argument(
+        "--independent",
+        action="store_true",
+        help="run each request separately for comparison",
+    )
     args = p.parse_args()
+    if args.independent and args.limit != 1:
+        p.error("independent requests require --limit 1")
     args.root = args.root.resolve(strict=True)
     if (
         args.artifact.is_absolute()
