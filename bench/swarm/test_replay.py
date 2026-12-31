@@ -28,9 +28,30 @@ class ReplayTest(unittest.TestCase):
         for shared, count in [(False, 12), (True, 7)]:
             data = self.run_checks("print('PASS')", share=shared)
             self.assertEqual(len(data["runs"]), count)
+            self.assertIs(data["objects"], False)
             self.assertEqual([x["result"] for x in data["cases"]], ["pass"] * 3)
             self.assertEqual(dirty.read_text(), "uncommitted")
             self.assertEqual(git(self.root, "worktree", "list").stdout.count("\n"), 1)
+
+    def test_objects_checks_the_actual_merged_commit(self):
+        data = self.run_checks(
+            """import os,subprocess
+from pathlib import Path
+assert not list(Path.cwd().iterdir())
+def read(name):
+    return subprocess.check_output(['git','--git-dir',os.environ['CAT_REPLAY_GIT_DIR'],
+        'cat-file','blob',os.environ['CAT_REPLAY_COMMIT']+':'+name])
+if b'currency' in read('api.rs') and read('caller.rs'):
+    print('FAIL incompatible')
+    exit(1)
+print('PASS')""",
+            objects=True,
+        )
+        self.assertTrue(data["objects"])
+        self.assertEqual(
+            [x["result"] for x in data["cases"]], ["interaction", "pass", "pass"]
+        )
+        self.assertEqual(len(data["runs"]), 8)
 
     def test_no_proof(self):
         for command in ["pass", "print('FAIL E'); exit(1)", "exit(2)"]:
