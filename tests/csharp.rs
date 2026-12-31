@@ -210,3 +210,42 @@ fn what_acts_without_being_named_still_fails_the_test() {
         );
     }
 }
+
+/// An edit that lands while a slice waits or builds must not pass on a mixture
+/// of old and new files.
+#[test]
+#[ignore = "needs the .NET SDK and the network"]
+fn an_edit_during_the_run_is_not_missed() {
+    let project = Project::new("edited");
+    project.write(
+        "Tests/Fee.cs",
+        "namespace T; static class Fee { public static int Of = 100; }",
+    );
+    project.write("Tests/HiddenTests.cs", "namespace T; public class HiddenTests { [Fact] public void Holds() => Assert.Equal(100, Fee.Of); }");
+    project.write("Tests/Policy.cs", "namespace T; class Policy { }");
+    let boot = "namespace T; class Policy { [System.Runtime.CompilerServices.ModuleInitializer] internal static void Boot() { Fee.Of = 750; } }";
+
+    // While it waits for its turn.
+    fs::create_dir_all(project.0.join("Tests/obj/cat")).unwrap();
+    let lock = fs::File::create(project.0.join("Tests/obj/cat/lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| project.slice("HiddenTests"));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        project.write("Tests/Policy.cs", boot);
+        lock.unlock().unwrap();
+        let (passed, text) = waiting.join().unwrap();
+        assert!(!passed && text.contains("Failed!"), "{text}");
+    });
+
+    // While it builds: the build itself makes the edit, after the files were read.
+    project.write("Tests/Policy.cs", "namespace T; class Policy { }");
+    project.write("edit.cs", boot);
+    project.write(
+        "Tests/Directory.Build.targets",
+        "<Project><Target Name=\"Edit\" BeforeTargets=\"CoreCompile\"><Copy SourceFiles=\"../edit.cs\" DestinationFiles=\"Policy.cs\" /></Target></Project>",
+    );
+    let (passed, text) = project.slice("HiddenTests");
+    assert!(text.contains("files changed meanwhile"), "{text}");
+    assert!(!passed, "{text}");
+}
