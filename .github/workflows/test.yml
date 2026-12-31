@@ -29,7 +29,8 @@ jobs:
       - name: Check seven-day review of integrated outcomes
         run: python3 -m unittest discover -s bench/swarm -p 'test_follow.py'
       - name: Check concurrent admission and per-run CPU accounting
-        run: python3 -m unittest discover -s bench/swarm -p 'test_admit.py'
+        working-directory: bench/swarm
+        run: python3 -m unittest test_admit test_cohort
       - name: Compare staged test examples
         run: python3 -m unittest discover -s bench/swarm -p 'test_examples.py'
       - name: Check build selection

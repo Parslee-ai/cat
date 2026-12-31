@@ -12,7 +12,10 @@ import resource
 import subprocess
 import tempfile
 import time
-import xml.etree.ElementTree as ET
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from exact import rust_rows, dotnet_rows  # noqa: E402
 
 
 def digest(path):
@@ -24,42 +27,11 @@ def digest(path):
 
 
 def rust_results(output):
-    summary = re.findall(
-        r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured;",
-        output,
-        re.M,
-    )
-    passed = re.findall(r"^test (\S+) \.\.\. ok$", output, re.M)
-    if summary != [str(len(passed))]:
-        raise ValueError("missing or inconsistent libtest summary")
-    return passed
+    return [name for name, _ in rust_rows(output, 0)]
 
 
 def dotnet_results(trx, artifact):
-    root = ET.parse(trx).getroot()
-    summary = root.find("{*}ResultSummary")
-    if summary is None or summary.get("outcome") != "Completed":
-        raise ValueError("incomplete VSTest execution")
-    definitions = {}
-    for test in root.findall("{*}TestDefinitions/{*}UnitTest"):
-        method = test.find("{*}TestMethod")
-        if method is None or Path(method.attrib["codeBase"]).resolve() != artifact:
-            raise ValueError("unexpected test assembly")
-        key = test.attrib["id"]
-        if key in definitions:
-            raise ValueError("duplicate test id")
-        definitions[key] = method.attrib["className"] + "." + method.attrib["name"]
-    passed = []
-    for result in root.findall("{*}Results/{*}UnitTestResult"):
-        if result.get("outcome") != "Passed":
-            raise ValueError("test failed or skipped")
-        passed.append(definitions[result.attrib["testId"]])
-    counts = summary.find("{*}Counters")
-    if counts is None or any(
-        counts.get(k) != str(len(passed)) for k in ("total", "passed", "executed")
-    ):
-        raise ValueError("inconsistent VSTest counts")
-    return passed
+    return [name for name, _ in dotnet_rows(trx, artifact, 0)]
 
 
 def execute(language, artifact, names, start, timeout):

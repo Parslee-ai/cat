@@ -29,13 +29,15 @@ class Cohort(unittest.TestCase):
     def test_vstest_requires_exact_counts_and_assembly(self):
         trx = self.artifact.with_suffix(".trx")
         valid = f"""<TestRun xmlns="urn:trial">
-<Results><UnitTestResult testId="1" outcome="Passed"/></Results>
+<Results><UnitTestResult testId="1" testName="Suite.A" outcome="Passed"/></Results>
 <TestDefinitions><UnitTest id="1"><TestMethod className="Suite" name="A" codeBase="{self.artifact}"/></UnitTest></TestDefinitions>
-<ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1"/></ResultSummary>
+<ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0"/></ResultSummary>
 </TestRun>"""
         trx.write_text(valid)
         self.assertEqual(dotnet_results(trx, self.artifact), ["Suite.A"])
         for bad in (
+            valid.replace("Suite.A", "Suite.B"),
+            valid.replace('failed="0"', 'failed="1"'),
             valid.replace("Passed", "NotExecuted"),
             valid.replace("Completed", "Aborted"),
             valid.replace('executed="1"', 'executed="0"'),
