@@ -5,6 +5,8 @@ from collections import Counter
 import itertools
 import json
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 
@@ -120,6 +122,74 @@ def screen(source, base, heads, rows, limit, distinct_trees=False):
     return report
 
 
+def snapshots(repo, refs):
+    """Peel all revisions to commits in order, without caching moving names."""
+    if all("\n" not in ref and "\r" not in ref for ref in refs):
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                repo,
+                "cat-file",
+                "--batch-check=%(objectname) %(objecttype)",
+            ],
+            input="".join(ref + "^{commit}\n" for ref in refs),
+            text=True,
+            capture_output=True,
+        )
+        lines = result.stdout.splitlines()
+        if (
+            result.returncode == 0
+            and len(lines) == len(refs)
+            and all(
+                re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64}) commit", line)
+                for line in lines
+            )
+        ):
+            return [line.split()[0] for line in lines]
+    return [snapshot(repo, ref) for ref in refs]
+
+
+def fork_pairs(repo, base, heads, limit=4096):
+    """Identify single entry points into base history in one bounded walk."""
+    lines = git(
+        repo,
+        "rev-list",
+        "--parents",
+        "--topo-order",
+        f"--max-count={limit + 1}",
+        *heads,
+        "--not",
+        base,
+    ).stdout.splitlines()
+    forks = {}
+    if len(lines) <= limit:
+        # Parents precede children in reverse topological order. In a complete
+        # walk, a parent outside the walk is reachable from base. If every
+        # path enters base history at the same commit, it is the unique best
+        # common ancestor. Propagate uncertainty through merges and roots.
+        for line in reversed(lines):
+            node, *parents = line.split()
+            candidates = {forks.get(p, p) for p in parents}
+            forks[node] = candidates.pop() if len(candidates) == 1 else None
+
+    pairs = []
+    for head in heads:
+        fork = forks.get(head)
+        if fork is None:
+            # A truncated walk, landed head, unrelated root, or multiple
+            # entry points needs Git's full pairwise ancestry decision.
+            result = git(repo, "merge-base", "--all", base, head, check=False)
+            if result.returncode not in (0, 1):
+                result.check_returncode()
+            bases = result.stdout.splitlines()
+            if len(bases) != 1 or bases[0] == head:
+                raise ValueError("need one fork point and an unlanded change per head")
+            fork = bases[0]
+        pairs.append((fork, head))
+    return pairs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("language", choices=["rust", "csharp"])
@@ -145,16 +215,13 @@ def main():
         parser.error("--distinct-trees needs --screen")
     if not 2 <= len(args.heads) <= 128 or args.top < 1:
         parser.error("supply 2 to 128 distinct heads and a positive limit")
-    base = snapshot(args.repo, args.base)
-    heads = [snapshot(args.repo, x) for x in args.heads]
+    base, *heads = snapshots(args.repo, [args.base, *args.heads])
     if len(set([base, *heads])) != len(heads) + 1:
         parser.error("repeated commit")
-    pairs = []
-    for h in heads:
-        bases = git(args.repo, "merge-base", "--all", base, h).stdout.splitlines()
-        if len(bases) != 1 or bases[0] == h:
-            parser.error("need one fork point and an unlanded change per head")
-        pairs.append((bases[0], h))
+    try:
+        pairs = fork_pairs(args.repo, base, heads)
+    except ValueError as exc:
+        parser.error(str(exc))
     changes = collect(args.repo, pairs, args.language, not args.no_index)
     rows = rank(changes)
     report = (

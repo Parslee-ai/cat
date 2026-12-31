@@ -156,6 +156,44 @@ These are historical diffs, not independent live branches. Timing begins
 after resolving commits and excludes CLI startup, merge-base discovery,
 screening, builds and tests. The ranker is advisory.
 
+## End-to-end ranking CLI
+
+From the candidate CAT root, supply a repository with at least 65 first-parent
+commits, a tip and a trusted baseline CAT checkout (945a0f9 for this trial).
+
+```sh
+python3 bench/swarm/benchmark_rank_cli.py /path/to/repo TIP /path/to/baseline-cat
+```
+
+Each arm starts a new Python process per request with its own persistent
+index directory. Wall time includes startup, resolving revisions, finding
+forks, collecting changes, ranking, writing JSON and exit. The runner rejects
+stderr, a changed base or head list, missing pairs and any byte difference.
+It requests all 496 pairs. Optional screening and subsequent builds are
+outside this measurement.
+
+Use the 32 newest commits as heads against their preceding base, then repeat
+seven times, alternating order. For rolling requests, use the oldest commit
+as a fixed base and the next 32 as heads. After that seed, advance by eight
+four times, keeping 24 heads per window. These are stacked historical
+commits. The target is a 2× improvement in median warm time with identical
+output.
+
+On a shared M5 Max with private Rust history, seconds per CLI call were
+
+| Workload | Baseline | Batched |
+| --- | ---: | ---: |
+| Cold index, one pair of runs | 3.420 | 1.746 |
+| Warm median | 2.175 | 0.424 |
+| Rolling median excluding seed | 2.303 | 1.006 |
+
+A separate check took the 128 most recently committed local branch tips,
+kept independent tips using `git merge-base --independent` with the base,
+and took the first 32 with a single merge base. All 22 distinct fork points
+agreed with pairwise Git. Passing branch names, seven warm runs per arm
+gave medians of 1.646 and 0.313 seconds. All CLI comparisons matched.
+Load and history shape affect timings. No verification throughput was measured.
+
 ## Audit whether a group hides a smaller failure
 
 Run `python3 subsets.py` here with Rust and .NET 10 installed. It checks two
