@@ -141,3 +141,28 @@ contents, names and modes in the bundle. Symlinks are unsupported. It cannot
 detect transient changes, external files, runtime or environment changes.
 Run trusted code only in an isolated environment. Keep all normal checks and
 compare them independently. A larger batch can mask order-dependent faults.
+
+## Choose which pairs to check first
+
+When there is no proposed landing group yet, use a small speculative budget
+on changes that share files or refer to the same names. Pass trusted, current
+heads that actually target the base. Exclude drafts and experimental controls.
+
+```sh
+python3 tools/rank.py rust --repo /path/to/project --base origin/main \
+  --head topic-one --head topic-two --head topic-three --top 2
+```
+
+Use `csharp` for C#. Each pair contains zero-based indices into the returned
+`heads`. Feed the corresponding commits and base to the observer, rechecking
+ref freshness before acting. Stop speculative work when required checks wait.
+Sample outside the top group to estimate missed interactions.
+
+The score adds one per shared changed source path and (2 / frequency) squared
+per shared identifier-like word from added or removed lines. Frequency counts
+changes containing that word. Ignore words shared by all changes when there
+are three or more changes. Ties follow input order. Diff each head against
+its fork point with the base. Only .rs or .cs files count. The ranking reads
+comments and strings too. It can favor large diffs, overlook short names and
+miss indirect dependencies. A score gives no correctness evidence. Always
+check a proposed landing group in full, including zero-overlap changes.
