@@ -129,6 +129,21 @@ So every wrong reuse seen is of a check that also passes on the same inputs. In
 those cases the real run stopped a change that had broken nothing. That is an
 argument for accepting them, not a pass.
 
+## The last run of this trial, stated before it starts
+
+Written on 31 December 2026, before any of these merges was replayed.
+
+- **Changes:** the 22 merges of A since its 3-second limit was removed, in order,
+  the first with nothing to reuse. None has been replayed before.
+- **What is different:** CAT now names a check that has passed and failed on the
+  same inputs and always runs it until it has passed 20 more times. It is told
+  what the runs above found: that the merge-driver check is one. Four of the 105
+  entries were renewed because they were stale.
+- **Criteria:** those at the top of this page, unchanged. Any reused pass that
+  fails when run for real misses "no wrong reuse", random or not.
+- **It is the last:** whatever it shows is the result. A later version of CAT
+  needs a new trial.
+
 ## C#, 31 December 2026: a first look
 
 This is not scored against the criteria: it is one test project of B, and there
