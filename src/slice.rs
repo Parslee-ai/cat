@@ -22,6 +22,9 @@ const UNNAMED: [&str; 5] = [
     "Add",
 ];
 
+/// Less source than this left out saves less than arranging it costs.
+const WORTHWHILE: u64 = 1_000_000;
+
 type Files = BTreeMap<PathBuf, File>;
 
 /// Which tests a `--filter` can select. `Any` is every test, for the parts
@@ -331,6 +334,10 @@ fn plan(command: &[String]) -> Result<Plan, String> {
         ));
     }
     files.retain(|path, _| !needed.contains(path));
+    let size = |path: &PathBuf| fs::metadata(path).map_or(0, |file| file.len());
+    if files.keys().map(size).sum::<u64>() < WORTHWHILE {
+        return Err("the project is small enough to compile whole".into());
+    }
     Ok(Plan {
         project,
         folder,
