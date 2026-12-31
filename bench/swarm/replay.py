@@ -264,6 +264,20 @@ def batch(
     return report
 
 
+def landing_controls(repo, base, heads):
+    """Apply each branch to the landing base before testing interactions."""
+    controls = {}
+    ancestry = {}
+    for head in heads:
+        git(repo, "merge-base", base, head)
+        history = git(repo, "rev-list", head, "--not", base).stdout.splitlines()
+        if not history:
+            raise ValueError("head already included in the proposed base")
+        ancestry[head] = set(heads).intersection(history) - {head}
+        controls[head] = combine(repo, base, head)
+    return controls, ancestry
+
+
 def replay(
     source,
     base,
@@ -274,21 +288,28 @@ def replay(
     share=True,
     objects=False,
     all_subsets=False,
+    onto=False,
 ):
     start = time.monotonic()
     cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
     source = Path(source).resolve()
     base = snapshot(source, base)
     heads = [snapshot(source, h) for h in heads]
-    if not 2 <= len(heads) <= 8 or len(set([base, *heads])) != len(heads) + 1:
-        raise ValueError("supply two to eight distinct heads different from base")
+    limit = 16 if onto else 8
+    if not 2 <= len(heads) <= limit or len(set([base, *heads])) != len(heads) + 1:
+        raise ValueError(f"supply 2 to {limit} distinct heads different from base")
+    if all_subsets and len(heads) > 4:
+        raise ValueError("subset audits support at most four heads")
     if jobs < 1 or timeout <= 0 or not command:
         raise ValueError("positive jobs and timeout and an oracle command required")
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
         borrow_objects(repo, source)
-        for head in heads:
-            git(repo, "merge-base", "--is-ancestor", base, head)
+        if onto:
+            controls, ancestry = landing_controls(repo, base, heads)
+        else:
+            for head in heads:
+                git(repo, "merge-base", "--is-ancestor", base, head)
         cases, runs, claims = [], [], {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
 
@@ -303,33 +324,38 @@ def replay(
                     return ix
                 return claims[oid]
 
-            # Bound exponential work. Every subset uses the caller's order.
-            if all_subsets and len(heads) > 4:
-                raise ValueError("subset audits support at most four heads")
             merged = {}
             for size in range(2, (len(heads) if all_subsets else 2) + 1):
                 for group in itertools.combinations(heads, size):
-                    if size == 2:
-                        a, b = group
-                        if git(
-                            repo, "merge-base", "--all", a, b
+                    case = dict(heads=list(group))
+                    cases.append(case)
+                    if onto:
+                        if any(ancestry[h].intersection(group) for h in group):
+                            case["result"] = "stacked"
+                            continue
+                        if any(controls[h] is None for h in group):
+                            case["result"] = "base-conflict"
+                            continue
+                        individuals = [controls[h][0] for h in group]
+                    else:
+                        individuals = group
+                        if size == 2 and git(
+                            repo, "merge-base", "--all", *group
                         ).stdout.splitlines() != [base]:
                             raise ValueError(
                                 "heads must fork from the specified common base"
                             )
-                        result = combine(repo, a, b)
-                    else:
-                        prefix = merged[group[:-1]]
-                        result = combine(repo, prefix[0], group[-1]) if prefix else None
-                    merged[group] = result
-                    case = dict(heads=list(group))
-                    cases.append(case)
+                    # Append the original tip, as in batch(), preserving input order.
+                    first = individuals[0] if size == 2 else merged[group[:-1]]
+                    result = combine(repo, first, group[-1]) if first else None
+                    merged[group] = result[0] if result else None
                     if result is None:
                         case["result"] = "merge-conflict"
                         continue
                     commit, tree = result
                     case.update(
-                        tree=tree, checks=[request(x) for x in (base, *group, commit)]
+                        tree=tree,
+                        checks=[request(x) for x in (base, *individuals, commit)],
                     )
             for case in cases:
                 if "checks" not in case:
@@ -355,6 +381,10 @@ def replay(
             schema=1,
             base=base,
             shared=share,
+            onto=onto,
+            control_trees={h: c[1] if c else None for h, c in controls.items()}
+            if onto
+            else {},
             objects=objects,
             cases=cases,
             runs=[f.result() for f in runs],
@@ -384,12 +414,19 @@ if __name__ == "__main__":
         action="store_true",
         help="check every ordered subset of two to four siblings in input order",
     )
+    parser.add_argument(
+        "--onto",
+        action="store_true",
+        help="apply up to 16 tips separately and together to the proposed base",
+    )
     parser.add_argument("--independent", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if args.batch and (args.independent or args.all_subsets):
-        parser.error("--batch cannot be combined with --independent or --all-subsets")
+    if args.batch and (args.independent or args.all_subsets or args.onto):
+        parser.error(
+            "--batch cannot be combined with --independent, --onto or --all-subsets"
+        )
     common = (args.repo, args.base, args.head, command, args.jobs, args.timeout)
     report = (
         batch(*common, objects=args.objects)
@@ -399,6 +436,7 @@ if __name__ == "__main__":
             share=not args.independent,
             objects=args.objects,
             all_subsets=args.all_subsets,
+            onto=args.onto,
         )
     )
     print(json.dumps(report))

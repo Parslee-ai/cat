@@ -35,12 +35,29 @@ python3 replay.py --repo /path/to/repo --base BASE \
   --head A --head B --head C --jobs 2 --timeout 120 -- /path/to/oracle
 ```
 
-Supply two to eight distinct commits sharing that exact unique merge base
+By default supply two to eight distinct commits sharing that exact unique merge base
 for every pair. Use immutable refs. The oracle must print exactly PASS and
 exit zero, or print FAIL followed by a space and a stable diagnostic ID
 and exit one. Send other logs to stderr. Keep output small. Other outcomes
 are inconclusive. Use a self-contained command that terminates its children.
 The timeout covers an oracle invocation, not checkout or merging.
+
+When contributors started from different versions of main, add `--onto`
+and supply the proposed landing commit as `--base`. Use two to sixteen
+unlanded tips. CAT merges each tip into that base separately, then checks
+each eligible pair by adding the second tip to the first merged result.
+The report maps original heads to individual merged tree IDs in
+`control_trees`. Only eligible combinations with clean merges request
+oracle runs. Distinguish three exclusions.
+
+* `stacked` means one selected tip contains another.
+* `base-conflict` means at least one tip conflicted with main on its own.
+* `merge-conflict` means the contributions conflicted in the given order.
+
+Branches may still share unlanded history. Verify intent before attributing
+a failure. The report covers pinned snapshots in input order. Rerun after
+any update or order change. Use `--independent` to repeat the controls for
+each combination on the same trees. Add `--all-subsets` for up to four tips.
 
 JSON indices in each case point to the base, left, right and combined runs
 in that order. A repeated matching failure with passing controls is labeled
