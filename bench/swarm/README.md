@@ -211,3 +211,22 @@ stale or inconclusive. This advisory checks declared expectations only.
 It cannot detect missing examples, validate implementations or determine
 which expectation is right. Keep the combined run and all ordinary gates.
 If creating these tables adds work, charge that time to the experiment.
+
+## Save speculative slots after a squash merge
+
+For checks determined entirely by source tree contents, add
+`--screen --distinct-trees` to `tools/rank.py`. An unlanded branch can
+have the same effect as a change already applied to main under another
+commit ID. If either individual merge reproduces the base tree, CAT tries
+both orders of the pair. Only if both reproduce the other individual tree
+does the pair move to `repeated_controls`. Each row records the pair,
+the matching control index and the exact tree. The search continues until
+the candidate budget is filled or the list ends.
+
+The individual control still needs to run. A branch with no visible edits
+on this base can change merge ancestry and introduce a conflict. Such
+pairs remain candidates. Unrelated pairs that happen to produce identical
+trees are outside this filter. Extra merges cost time, so measure before
+using it with cheap checks. Leave the option off for checks that depend
+on history, revision IDs, runtime state or the environment. Refresh on a
+new base and keep every required integration and release check.
