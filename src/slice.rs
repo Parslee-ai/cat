@@ -471,12 +471,21 @@ fn still_holds(plan: &Plan, filter: &str) -> bool {
     let Ok(now) = read_all(&plan.folder, digest) else {
         return false;
     };
-    let kept = |path: &PathBuf| !plan.left_out.contains_key(path);
-    let changed = |path: &PathBuf| now.get(path) != plan.digests.get(path);
-    now == plan.digests
-        || !plan.digests.keys().any(|path| kept(path) && changed(path))
-            && self::plan(filter, plan.project.clone())
-                .is_ok_and(|again| again.left_out.keys().eq(plan.left_out.keys()))
+    if now == plan.digests {
+        return true;
+    }
+    // A new initializer can join the compiled set without changing any exclusion.
+    if !now.keys().eq(plan.digests.keys()) {
+        return false;
+    }
+    let changed_kept = plan
+        .digests
+        .iter()
+        .any(|(path, old)| !plan.left_out.contains_key(path) && now.get(path) != Some(old));
+    !changed_kept
+        && self::plan(filter, plan.project.clone()).is_ok_and(|again| {
+            again.digests == now && again.left_out.keys().eq(plan.left_out.keys())
+        })
 }
 
 fn ordinary(command: &[String]) -> Result<ExitCode, String> {

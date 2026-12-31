@@ -267,3 +267,25 @@ fn an_edit_during_the_run_is_not_missed() {
     assert!(text.contains("files changed meanwhile"), "{text}");
     assert!(!passed && text.contains("Failed!"), "{text}");
 }
+
+#[test]
+#[ignore = "needs the .NET SDK and the network"]
+fn a_new_initializer_after_compilation_invalidates_the_pass() {
+    let project = Project::new("addition");
+    project.write(
+        "Tests/HiddenTests.cs",
+        "namespace T; public class HiddenTests { public static int Fee = 100; [Fact] public void Holds() => Assert.Equal(100, Fee); }",
+    );
+    project.write(
+        "edit.cs",
+        "namespace T; static class Added { [System.Runtime.CompilerServices.ModuleInitializer] internal static void Start() => HiddenTests.Fee = 750; }",
+    );
+    // The old sources and every exclusion stay unchanged. Only the kept set grows.
+    project.write(
+        "Tests/Directory.Build.targets",
+        r#"<Project><Target Name="Edit" AfterTargets="CoreCompile" Condition="!Exists('Added.cs')"><Copy SourceFiles="../edit.cs" DestinationFiles="Added.cs" /></Target></Project>"#,
+    );
+    let (passed, text) = project.slice("HiddenTests");
+    assert!(text.contains("files changed meanwhile"), "{text}");
+    assert!(!passed && text.contains("Failed!"), "{text}");
+}
