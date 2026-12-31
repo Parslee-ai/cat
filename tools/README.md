@@ -166,3 +166,11 @@ its fork point with the base. Only .rs or .cs files count. The ranking reads
 comments and strings too. It can favor large diffs, overlook short names and
 miss indirect dependencies. A score gives no correctness evidence. Always
 check a proposed landing group in full, including zero-overlap changes.
+
+Use `--screen` to spend the top K slots on independent pairs whose individual
+heads merge cleanly with the base. The scan stops as soon as it fills the
+budget or runs out of pairs. It lists encountered ancestor pairs in `stacked`
+and individual results by head index in `controls`. A `base-conflict` belongs
+to the individual branch and needs separate attention. A `clean` control
+only describes Git's merge result. Untested controls are absent. Recheck
+the selected pairs using the ordinary observer and an independent oracle.
