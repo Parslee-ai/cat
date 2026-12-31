@@ -45,8 +45,9 @@ impl Project {
             "namespace T; static class Expected { public const int Four = 4; }",
         );
         project.write("Tests/CountTests.cs", "namespace T; public class CountTests { [Fact] public void SeesAll() => Assert.True(typeof(CountTests).Assembly.GetTypes().Length > 5); }");
+        let filler = "// filler\n".repeat(20_000);
         for n in 0..8 {
-            project.write(&format!("Tests/Other{n}Tests.cs"), &format!("namespace T; public class Other{n}Tests {{ [Fact] public void Holds() {{ }} }}"));
+            project.write(&format!("Tests/Other{n}Tests.cs"), &format!("{filler}namespace T; public class Other{n}Tests {{ [Fact] public void Holds() {{ }} }}"));
         }
         project
     }
