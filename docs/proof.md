@@ -36,8 +36,8 @@ correct. That needs use over weeks.
 
 # Results, 30 December 2026
 
-The first of three runs on A. The last, on 31 December, met the criteria and is
-below, with what to hold against it.
+The first of three runs on A. The last, on 31 December, met the three
+criteria it measured, and is below with what to hold against it.
 
 Two private repositories on one Mac that other agents were using at the time
 (load 11 to 51), so times vary; processor time varies less. Real merges, in
@@ -161,15 +161,18 @@ Written on 31 December 2026, before any of these merges was replayed.
 | Processor time | met: 60% less |
 | No wrong reuse | met: none in 1,641 |
 | Seeded faults | not repeated; met in the first results above |
-| Noise | met with help: the one check known to be random was named and ran 20 times before it was trusted again |
+| Noise | not met as written: no repeat runs came first, and the one check known to be random was named and run 20 times, then reused on the last two merges |
 
-**On these merges A meets the criteria.** Load was 8 to 24. What to hold against
-that:
+**On these merges A meets the three criteria this run measured.** Load was 8 to
+24. What to hold against that:
 
-- **The two runs before it missed.** Two of their four wrong reuses came from a
+- **The two runs before it missed.** Two of their four wrong reuses, five with the
+  attempt that was stopped, came from a
   time limit that was then removed from the check, not from a change to CAT.
 - **CAT was told about the random check.** It cannot know one until it has seen
-  it both pass and fail.
+  it both pass and fail. Trusting it again after 20 passes is a guess the owners
+  should settle: a check that fails 1 run in 20 passes 20 in a row a third of the
+  time.
 - **Nothing really failed.** All 105 checks passed on all 22 merges, so this run
   shows that reuse agrees with real runs, not that CAT catches a broken change.
   The evidence for that is still the 17 CI failures and the planted faults.
