@@ -289,12 +289,20 @@ fn read_all<T: Send>(
     })
 }
 
+impl Plan {
+    /// The files to compile, and what they held.
+    fn compiled(&self) -> impl Iterator<Item = (&PathBuf, &Digest)> {
+        self.digests
+            .iter()
+            .filter(|(path, _)| !self.left_out.contains_key(*path))
+    }
+}
+
 struct Plan {
     /// What every file held when the choice was made.
     digests: BTreeMap<PathBuf, Digest>,
     project: PathBuf,
     folder: PathBuf,
-    compiled: usize,
     left_out: BTreeMap<PathBuf, File>,
 }
 
@@ -379,7 +387,6 @@ fn plan(filter: &str, project: PathBuf) -> Result<Plan, String> {
         digests,
         project,
         folder,
-        compiled: needed.len(),
         left_out: files,
     })
 }
@@ -468,15 +475,9 @@ fn blames_slice(line: &str, plan: &Plan) -> bool {
 /// the same contents in every file compiled. An edit made during the run could
 /// otherwise pass on a mixture that never existed.
 fn still_holds(plan: &Plan, filter: &str) -> bool {
-    let Ok(now) = read_all(&plan.folder, digest) else {
-        return false;
-    };
-    let kept = |path: &PathBuf| !plan.left_out.contains_key(path);
-    let changed = |path: &PathBuf| now.get(path) != plan.digests.get(path);
-    now == plan.digests
-        || !plan.digests.keys().any(|path| kept(path) && changed(path))
-            && self::plan(filter, plan.project.clone())
-                .is_ok_and(|again| again.left_out.keys().eq(plan.left_out.keys()))
+    read_all(&plan.folder, digest).is_ok_and(|now| now == plan.digests)
+        || self::plan(filter, plan.project.clone())
+            .is_ok_and(|again| again.compiled().eq(plan.compiled()))
 }
 
 fn ordinary(command: &[String]) -> Result<ExitCode, String> {
@@ -551,10 +552,8 @@ enum Outcome {
 /// Without its assembly it compiles again.
 fn forget_other_contents(plan: &Plan, folder: &Path) -> io::Result<()> {
     let mut kept = Sha256::new();
-    for (path, digest) in &plan.digests {
-        if !plan.left_out.contains_key(path) {
-            kept.update(digest);
-        }
+    for (_, digest) in plan.compiled() {
+        kept.update(digest);
     }
     let kept = kept.finalize();
     let (record, built) = (folder.join("compiled"), folder.join("obj"));
@@ -585,10 +584,10 @@ fn run(command: &[String], plan: &Plan, folder: &Path) -> Result<Outcome, String
     if let Err(e) = written {
         return Ok(Outcome::Doubt(format!("{}: {e}", folder.display())));
     }
-    let total = plan.compiled + plan.left_out.len();
+    let total = plan.digests.len();
     say!(
         "cat-tool: compiling the {} of {total} files in this project that these tests need",
-        plan.compiled
+        plan.compiled().count()
     );
     let mut narrowed = command[..2].to_vec();
     narrowed.push(format!(
@@ -640,7 +639,6 @@ mod tests {
             digests: BTreeMap::new(),
             project: PathBuf::new(),
             folder: PathBuf::new(),
-            compiled: 1,
             left_out: files(&[("gone", "class Gone { void M() { for (;;) { } } }")]),
         };
         let blamed = |line: &str| blames_slice(line, &plan);
