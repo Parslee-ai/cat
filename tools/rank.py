@@ -5,42 +5,12 @@ from collections import Counter
 import itertools
 import json
 from pathlib import Path
-import re
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
 from replay import borrow_objects, git, snapshot  # noqa: E402
-
-
-def features(repo, base, head, lang):
-    paths = "*.rs" if lang == "rust" else "*.cs"
-    names = git(
-        repo, "diff", "--name-only", "--no-renames", "-z", base, head, "--", paths
-    )
-    files = set(names.stdout.split("\0")) - {""}
-    patch = git(
-        repo,
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--unified=0",
-        base,
-        head,
-        "--",
-        paths,
-    )
-    tokens = set()
-    hunk = False
-    for line in patch.stdout.splitlines():
-        if line.startswith("diff --git "):
-            hunk = False
-        elif line.startswith("@@ "):
-            hunk = True
-        elif hunk and line.startswith(("+", "-")):
-            tokens.update(re.findall(r"\b[A-Za-z_][a-zA-Z0-9_]{3,}\b", line[1:]))
-    return files, tokens
+from rank_index import collect, direct as features  # noqa: E402,F401
 
 
 def rank(changes):
@@ -118,6 +88,9 @@ def main():
         action="store_true",
         help="skip stacked pairs and branches that conflict with the base",
     )
+    parser.add_argument(
+        "--no-index", action="store_true", help="read every diff directly"
+    )
     args = parser.parse_args()
     if not 2 <= len(args.heads) <= 128 or args.top < 1:
         parser.error("supply 2 to 128 distinct heads and a positive limit")
@@ -125,12 +98,13 @@ def main():
     heads = [snapshot(args.repo, x) for x in args.heads]
     if len(set([base, *heads])) != len(heads) + 1:
         parser.error("repeated commit")
-    changes = []
+    pairs = []
     for h in heads:
         bases = git(args.repo, "merge-base", "--all", base, h).stdout.splitlines()
         if len(bases) != 1 or bases[0] == h:
             parser.error("need one fork point and an unlanded change per head")
-        changes.append(features(args.repo, bases[0], h, args.language))
+        pairs.append((bases[0], h))
+    changes = collect(args.repo, pairs, args.language, not args.no_index)
     rows = rank(changes)
     report = (
         screen(args.repo, base, heads, rows, args.top)
