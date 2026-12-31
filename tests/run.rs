@@ -1147,3 +1147,46 @@ fn a_missing_input_at_completion_is_inconclusive() {
     assert_eq!(output.status.code(), Some(2));
     assert!(said(&output).contains("could not be checked again"));
 }
+
+#[test]
+fn a_busy_key_leaves_the_worker_free_for_another_check() {
+    use std::time::{Duration, Instant};
+    let repo = Repo::new();
+    let config = r#"
+[check.first]
+run = "echo ran >> ../runs; touch ../locked; i=0; while test ! -e ../release; do i=$((i+1)); test $i -lt 400 || exit 1; sleep 0.05; done"
+in = ["src"]
+[check.second]
+run = "touch ../progress"
+in = ["cat.toml"]
+"#;
+    for tree in ["a", "b"] {
+        fs::write(repo.at(&format!("{tree}/cat.toml")), config).unwrap();
+    }
+    let wait = |name: &str| {
+        let start = Instant::now();
+        while !repo.at(name).exists() && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        repo.at(name).exists()
+    };
+    let leader = repo.tool("a").args(["check", "first"]).spawn().unwrap();
+    assert!(wait("locked"));
+    let follower = repo
+        .tool("b")
+        .args(["check", "--jobs", "1"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let progressed = wait("progress");
+    fs::write(repo.at("release"), "").unwrap();
+    assert!(leader.wait_with_output().unwrap().status.success());
+    let output = follower.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(progressed, "independent check waited for the busy key");
+    assert!(
+        output.status.success() && text.contains("reused first"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(repo.at("runs")).unwrap(), "ran\n");
+}

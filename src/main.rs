@@ -513,18 +513,42 @@ fn reuse(store: &Store, root: &Path, record: &Record, event: &mut Event) -> io::
     Ok(())
 }
 
-/// The batch has already moved to the worktree root, so its Git prefix is empty.
-/// Answers a check without starting a process for it, when an earlier pass can.
-/// `None` leaves everything to `execute`, which decides again.
-fn answered(run: &Run, store: &Store, root: &Path, key: &str, position: u64) -> Option<Event> {
+/// A busy check can be deferred once. All other misses go to execute,
+/// which decides again with the current inputs and history.
+struct Busy;
+
+fn answered(
+    run: &Run,
+    store: &Store,
+    root: &Path,
+    key: &str,
+    position: u64,
+    retry: bool,
+) -> Result<Option<Event>, Busy> {
     if run.shadow {
-        return None;
+        return Ok(None);
     }
     let mut event = blank(run, root.to_string_lossy().into_owned());
     event.key = key.into();
-    let asked = Instant::now();
-    let _lock = store.lock(key).ok()?;
-    event.waited_ms = asked.elapsed().as_millis() as u64;
+    let start = Instant::now();
+    let _guard = match store.batch_lock(key, retry) {
+        Ok(lock) => lock,
+        Err(std::fs::TryLockError::WouldBlock) => return Err(Busy),
+        Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+    };
+    event.waited_ms = start.elapsed().as_millis() as u64;
+    Ok(under_lock(run, store, root, key, position, event))
+}
+
+/// The batch has moved to the worktree root, so its Git prefix is empty.
+fn under_lock(
+    run: &Run,
+    store: &Store,
+    root: &Path,
+    key: &str,
+    position: u64,
+    mut event: Event,
+) -> Option<Event> {
     let record = store.get(key)?;
     if record.validity == Validity::Invalid
         || identify_in(run, root, &Memo::new(), "").ok()?.key != key
