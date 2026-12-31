@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
-from replay import borrow_objects, git, snapshot  # noqa: E402
+from replay import borrow_objects, combine, git, snapshot  # noqa: E402
 from rank_index import collect, direct as features  # noqa: E402,F401
 
 
@@ -37,15 +37,44 @@ def rank(changes):
     return sorted(rows, key=lambda r: -r["score"])
 
 
-def screen(source, base, heads, rows, limit):
+def screen(source, base, heads, rows, limit, distinct_trees=False):
     """Check only enough candidates to fill the budget. Keep control failures visible."""
     decisions = {}
     ancestors = {}
     selected = []
     stacked = []
+    repeats = []
+    merged = {}
     with tempfile.TemporaryDirectory() as folder:
         repo = Path(folder) / "scratch"
         borrow_objects(repo, Path(source).resolve())
+        if distinct_trees:
+            baseline = git(repo, "rev-parse", base + "^{tree}").stdout.strip()
+
+        def repeats_control(i, j):
+            # An apparently empty merge still changes ancestry. Confirm both
+            # orders against the other control before saving a speculative slot.
+            if merged[i][1] != baseline:
+                i, j = j, i
+            if merged[i][1] != baseline:
+                return False
+            expected = merged[j][1]
+            for a, b in ((i, j), (j, i)):
+                result = git(
+                    repo,
+                    "merge-tree",
+                    "--write-tree",
+                    merged[a][0],
+                    heads[b],
+                    check=False,
+                )
+                if result.returncode not in (0, 1):
+                    result.check_returncode()
+                if result.returncode or result.stdout.strip() != expected:
+                    return False
+            repeats.append(dict(pair=sorted([i, j]), control=j, tree=expected))
+            return True
+
         for row in rows:
             i, j = row["pair"]
             if any(decisions.get(x) == "base-conflict" for x in (i, j)):
@@ -61,19 +90,34 @@ def screen(source, base, heads, rows, limit):
                 continue
             for x in (i, j):
                 if x not in decisions:
-                    result = git(
-                        repo, "merge-tree", "--write-tree", base, heads[x], check=False
-                    )
-                    if result.returncode not in (0, 1):
-                        result.check_returncode()
-                    decisions[x] = "base-conflict" if result.returncode else "clean"
+                    if distinct_trees:
+                        merged[x] = combine(repo, base, heads[x])
+                        clean = merged[x] is not None
+                    else:
+                        result = git(
+                            repo,
+                            "merge-tree",
+                            "--write-tree",
+                            base,
+                            heads[x],
+                            check=False,
+                        )
+                        if result.returncode not in (0, 1):
+                            result.check_returncode()
+                        clean = result.returncode == 0
+                    decisions[x] = "clean" if clean else "base-conflict"
                 if decisions[x] == "base-conflict":
                     break
             else:
+                if distinct_trees and repeats_control(i, j):
+                    continue
                 selected.append(row)
                 if len(selected) == limit:
                     break
-    return dict(candidates=selected, stacked=stacked, controls=decisions)
+    report = dict(candidates=selected, stacked=stacked, controls=decisions)
+    if distinct_trees:
+        report["repeated_controls"] = repeats
+    return report
 
 
 def main():
@@ -91,7 +135,14 @@ def main():
     parser.add_argument(
         "--no-index", action="store_true", help="read every diff directly"
     )
+    parser.add_argument(
+        "--distinct-trees",
+        action="store_true",
+        help="with --screen, omit source-only pairs repeating one control in both orders",
+    )
     args = parser.parse_args()
+    if args.distinct_trees and not args.screen:
+        parser.error("--distinct-trees needs --screen")
     if not 2 <= len(args.heads) <= 128 or args.top < 1:
         parser.error("supply 2 to 128 distinct heads and a positive limit")
     base = snapshot(args.repo, args.base)
@@ -107,7 +158,7 @@ def main():
     changes = collect(args.repo, pairs, args.language, not args.no_index)
     rows = rank(changes)
     report = (
-        screen(args.repo, base, heads, rows, args.top)
+        screen(args.repo, base, heads, rows, args.top, args.distinct_trees)
         if args.screen
         else dict(candidates=rows[: args.top])
     )
