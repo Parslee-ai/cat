@@ -1,8 +1,16 @@
 # When every change passes and the combination fails
 
-**Proposed 90-day pilot for Rust and C#.** This is a plan. The
-[existing measurements](proof.md) cover individual checks and limited reuse.
-They do not establish that a group finishes more correct work.
+**90-day pilot for Rust and C#.** The [pilot tools](../bench/swarm/README.md)
+now include shared admission, combined checks and seven-day follow-up.
+The [individual measurements](proof.md) cannot establish a swarm speedup.
+Keep these experiments opt-in until the group passes the criteria below.
+
+The first two live Rust exercises exposed a timing limit. Both authors
+passed alone and failed together. In both runs the second author joined
+after the first submitted. Even an instantaneous check of both drafts
+would have missed the deadline. When assignments already identify expected
+behavior, [compare those examples at dispatch](../bench/swarm/README.md#compare-assignments-before-work-starts).
+Keep measuring actual delivery and the cost to prepare the examples.
 
 Imagine one contributor adding a notification and another adding a test that
 every notification has a destination. Each change passes on its own. The files
