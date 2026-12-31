@@ -128,6 +128,15 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
     check("PriceTests", true, narrowed);
     assert_eq!(app(), before, "the application was compiled again");
 
+    let skipped = format!("{}namespace T; public class Other3Tests {{ [Fact(Skip = \"later\")] public void Holds() {{ }} }}", "// filler\n".repeat(20_000));
+    project.write("Tests/Other3Tests.cs", &skipped);
+    let text = check("Other3Tests", true, "compiling the 2 of 12 files");
+    assert!(!text.contains("running it as it is"), "{text}");
+    project.write(
+        "Tests/Other3Tests.cs",
+        &skipped.replace("(Skip = \"later\")", ""),
+    );
+
     // Kept whole: this one counts the tests it was compiled with.
     check(
         "CountTests",
