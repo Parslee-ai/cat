@@ -11,6 +11,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// Methods the compiler calls for syntax that doesn't name them.
 const UNNAMED: [&str; 5] = [
@@ -446,7 +447,11 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
     let prepared = fs::create_dir_all(&folder).and_then(|()| {
         let lock = fs::File::create(folder.join("lock"))?;
         lock.lock()?;
-        fs::write(folder.join("slice.targets"), targets(&plan))?;
+        // Every project reads this file, and would be compiled again if it were
+        // newer than its output. MSBuild notices a changed list by itself.
+        let mut file = fs::File::create(folder.join("slice.targets"))?;
+        file.write_all(targets(&plan).as_bytes())?;
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))?;
         Ok(lock)
     });
     let _lock = match prepared {
