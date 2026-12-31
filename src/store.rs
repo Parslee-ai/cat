@@ -4,7 +4,7 @@ use crate::fingerprint::digest;
 use crate::record::{Event, Record, Validity, SCHEMA};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// Passes kept for each check. Older ones are deleted when a new one is saved.
@@ -139,6 +139,29 @@ impl Store {
         let mut line = serde_json::to_vec(event)?;
         line.push(b'\n');
         self.append("events.jsonl")?.write_all(&line)
+    }
+
+    /// Capture this before reading the batch history. Re-reading a few events
+    /// is harmless. Missing a concurrent contradiction could reuse a bad pass.
+    pub fn log_position(&self) -> io::Result<u64> {
+        Ok(self.append("events.jsonl")?.metadata()?.len())
+    }
+
+    /// A fresh run of this check may have changed the decision, even on
+    /// another key. Let the regular path evaluate the updated history.
+    pub fn ran_since(&self, check: &str, position: u64) -> io::Result<bool> {
+        let mut log = File::open(self.root.join("events.jsonl"))?;
+        if log.metadata()?.len() < position {
+            return Ok(true);
+        }
+        log.seek(SeekFrom::Start(position))?;
+        for line in BufReader::new(log).lines() {
+            let event: Event = serde_json::from_str(&line?)?;
+            if event.check == check && event.decision == "ran" {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn events(&self) -> Vec<Event> {

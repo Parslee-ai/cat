@@ -352,6 +352,15 @@ fn execute(run: &Run) -> ExitCode {
     event.waited_ms = asked.elapsed().as_millis() as u64;
     event.key.clone_from(&key);
     let stored = store.get(&key);
+    // A batch handoff or a wait on another worktree can leave us holding
+    // the lock for stale inputs. Never attribute the run to that key.
+    if handoff.is_some() || stored.is_some() {
+        match identify(run, &root, &Memo::new()) {
+            Ok(current) if current.key == key => {}
+            Ok(_) => return run_unsaved(run, &io::Error::other("inputs changed before execution")),
+            Err(e) => return run_unsaved(run, &e),
+        }
+    }
     let events = store.events();
     let failed_before = events
         .iter()
@@ -461,7 +470,7 @@ fn answered(
     store: &Store,
     (root, worktree): (&Path, &str),
     key: &str,
-    failed_before: bool,
+    position: u64,
 ) -> Option<Event> {
     if run.shadow {
         return None;
@@ -472,7 +481,10 @@ fn answered(
     let _lock = store.lock(key).ok()?;
     event.waited_ms = asked.elapsed().as_millis() as u64;
     let record = store.get(key)?;
-    if is_mixed(&record, failed_before) {
+    if record.validity == Validity::Invalid
+        || identify(run, root, &Memo::new()).ok()?.key != key
+        || store.ran_since(&run.check, position).ok()?
+    {
         return None;
     }
     reuse(store, root, &record, &mut event).ok()?;

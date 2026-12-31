@@ -132,6 +132,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     let mut queue: Vec<(&String, &Check)> = checks.iter().collect();
     // The slowest first, so a long one is not left to run alone at the end.
     let store = open_store().ok();
+    let position = store.as_ref().and_then(|s| s.log_position().ok());
     let past = store.as_ref().map(Store::events).unwrap_or_default();
     let failed: HashSet<&str> = past
         .iter()
@@ -177,7 +178,10 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                         .and_then(|((found, run), store)| {
                             let failed = failed.contains(found.key.as_str())
                                 || random.contains(name.as_str());
-                            answered(run, store, (root, &here), &found.key, failed)
+                            if failed {
+                                return None;
+                            }
+                            answered(run, store, (root, &here), &found.key, position?)
                         });
                 let result = match reused {
                     Some(event) => {
@@ -214,7 +218,8 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     summarize(&done, start.elapsed().as_millis() as u64)
 }
 
-/// Reads each declared input once, however many checks declare it.
+/// Share the initial lookup across checks. Queued checks must validate
+/// the result again after acquiring the lock.
 fn read_once(root: &Path, checks: &BTreeMap<String, Check>, jobs: usize) -> Memo {
     let runs = checks
         .iter()
