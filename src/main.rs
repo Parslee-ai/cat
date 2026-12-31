@@ -306,6 +306,34 @@ fn exit(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
+/// Two reads can succeed together even when no real version passed.
+/// Decide before comparing a shadow, assigning blame or recording a pass.
+fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
+    let mut ran = spawn(run);
+    event.ran_ms = ran.ms;
+    event.status = ran.status.into();
+    if ran.status == "unknown" {
+        return ran;
+    }
+    event.reason = match identify(run, root) {
+        Ok(current) if current.key == event.key => return ran,
+        Ok(_) => "an input changed while it ran".into(),
+        Err(e) => format!("inputs could not be checked again: {e}"),
+    };
+    event.key.clear();
+    event.unknown = true;
+    event.status = "unknown".into();
+    say!(
+        "cat-tool: {} inconclusive, not saved: {}",
+        run.check,
+        event.reason
+    );
+    if ran.code == 0 {
+        ran.code = 2;
+    }
+    ran
+}
+
 /// A run whose result could not be identified or stored still runs.
 fn run_unsaved(run: &Run, why: &io::Error) -> ExitCode {
     say!(
@@ -349,7 +377,7 @@ fn execute(run: &Run) -> ExitCode {
     };
     let key = found.key.clone();
     let asked = Instant::now();
-    let _lock = match store.lock(&key) {
+    let lock = match store.lock(&key) {
         Ok(lock) => lock,
         Err(e) => return run_unsaved(run, &e),
     };
@@ -361,7 +389,18 @@ fn execute(run: &Run) -> ExitCode {
     if handoff.is_some() || stored.is_some() {
         match identify(run, &root) {
             Ok(current) if current.key == key => {}
-            Ok(_) => return run_unsaved(run, &io::Error::other("inputs changed before execution")),
+            Ok(current) => {
+                // Run on the new inputs, but never reuse or publish under
+                // the lock for the old ones.
+                drop(lock);
+                event.key = current.key;
+                event.reason = "inputs changed before execution, running without saving".into();
+                say!("cat-tool: {} {}", run.check, event.reason);
+                let ran = observe(run, &root, &mut event);
+                event.key.clear();
+                log(&store, &event);
+                return exit(ran.code);
+            }
             Err(e) => return run_unsaved(run, &e),
         }
     }
@@ -392,9 +431,11 @@ fn execute(run: &Run) -> ExitCode {
         None => changed(&store, &run.check, &found.program, &found.inputs),
     };
     say!("cat-tool: {} running: {}", run.check, event.reason);
-    let ran = spawn(run);
-    event.ran_ms = ran.ms;
-    event.status = ran.status.into();
+    let ran = observe(run, &root, &mut event);
+    if event.unknown {
+        log(&store, &event);
+        return exit(ran.code);
+    }
     if ran.status == "fail" && run.enforce {
         say!(
             "cat-tool: {} may read only what it declares; \"Operation not permitted\" above \
@@ -507,9 +548,6 @@ fn save(
     found: Identified,
     duration_ms: u64,
 ) -> io::Result<()> {
-    if identify(run, root)?.key != found.key {
-        return Err(io::Error::other("an input changed while it ran"));
-    }
     let undetected = if run.enforce {
         "files outside the repository, folders it lists, files it only looks for, the clock \
          and randomness are not detected"
@@ -661,7 +699,7 @@ fn stats() -> Result<ExitCode, String> {
         // Inputs that both passed and failed: a flaky check or an undeclared input.
         let keys = |status: &str| -> BTreeSet<&str> {
             own.iter()
-                .filter(|event| event.status == status && !event.unknown)
+                .filter(|event| event.status == status && !event.key.is_empty())
                 .map(|event| event.key.as_str())
                 .collect()
         };

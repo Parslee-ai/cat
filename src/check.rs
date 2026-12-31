@@ -284,7 +284,10 @@ fn one(
         .and_then(|text| serde_json::from_slice(&text).ok());
     let enforced = args.iter().any(|arg| arg == "--enforce");
     let mut stale = false;
-    if !passed && enforced && refused(&printed) {
+    let inconclusive = event
+        .as_ref()
+        .is_some_and(|e| e.unknown && e.status == "unknown");
+    if !passed && !inconclusive && enforced && refused(&printed) {
         if let Some((again, text)) = undeclared(root, check, event.as_mut()) {
             (passed, printed, stale) = (again, text, true);
         }

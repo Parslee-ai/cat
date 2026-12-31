@@ -713,7 +713,12 @@ fn an_input_edited_while_a_check_runs_is_not_saved() {
     fs::write(repo.at("a/cat.toml"), toml).unwrap();
     for _ in 0..2 {
         let output = repo.tool("a").arg("check").output().unwrap();
-        assert!(String::from_utf8_lossy(&output.stdout).contains("ran 1, reused 0"));
+        assert!(!output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("ran 1, reused 0") && text.contains("inconclusive"),
+            "{text}"
+        );
     }
     let edited = fs::read_to_string(repo.at("a/src/x")).unwrap();
     fs::write(repo.at("a/src/x"), "one").unwrap();
@@ -1081,4 +1086,52 @@ fn batches_use_the_root_even_when_called_from_a_subdirectory() {
     let (ok, text) = check(&repo, "a/src", &[]);
     assert!(ok && text.contains("pass  reused price"), "{text}");
     assert_eq!(fs::read_to_string(repo.at("log")).unwrap(), "ran\nran\n");
+}
+
+#[test]
+fn a_mixture_of_two_edits_is_not_a_pass() {
+    let repo = Repo::new();
+    fs::write(repo.at("a/src/y"), "zero").unwrap();
+    // Neither (one, zero), (zero, zero) nor (zero, one) satisfies the check.
+    // A reader can nevertheless see (one, one).
+    let script = "grep -q one src/x && echo zero > src/x && echo one > src/y && grep -q one src/y";
+    let output = repo.run("a", &[], script);
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+    let why = repo
+        .tool("a")
+        .args(["why", "check", "--json"])
+        .output()
+        .unwrap();
+    let row: serde_json::Value = serde_json::from_slice(&why.stdout).unwrap();
+    assert_eq!(row["status"], "unknown");
+    assert_eq!(row["validity"], "unknown");
+    assert!(row["reason"]
+        .as_str()
+        .unwrap()
+        .contains("changed while it ran"));
+}
+
+#[test]
+fn a_shadow_with_changed_inputs_cannot_contradict_an_earlier_pass() {
+    let repo = Repo::new();
+    let script = "if test -e ../edit; then echo two > src/x; exit 7; fi";
+    assert!(repo.run("a", &[], script).status.success());
+    fs::write(repo.at("edit"), "").unwrap();
+    let shadow = repo.run("b", &["--shadow"], script);
+    assert_eq!(shadow.status.code(), Some(7));
+    assert!(said(&shadow).contains("inconclusive"));
+    fs::remove_file(repo.at("edit")).unwrap();
+    let next = repo.run("a", &[], script);
+    assert!(said(&next).contains("reused"), "{}", said(&next));
+    let stats = repo.tool("a").arg("stats").output().unwrap();
+    let text = String::from_utf8_lossy(&stats.stdout);
+    assert!(text.contains("check\t2\t1\t1\t0\t0\t0\t"), "{text}");
+}
+
+#[test]
+fn a_missing_input_at_completion_is_inconclusive() {
+    let repo = Repo::new();
+    let output = repo.run("a", &[], "mv src/x ../x; rmdir src");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(said(&output).contains("could not be checked again"));
 }
