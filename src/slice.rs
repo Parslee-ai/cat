@@ -292,12 +292,6 @@ fn stamp(folder: &Path) -> io::Result<Stamp> {
         .collect()
 }
 
-#[derive(Clone, Copy)]
-struct Request<'a> {
-    filter: &'a str,
-    target: &'a Path,
-}
-
 struct Plan {
     stamp: Stamp,
     project: PathBuf,
@@ -306,7 +300,7 @@ struct Plan {
     left_out: BTreeMap<PathBuf, File>,
 }
 
-fn request(command: &[String]) -> Result<Request<'_>, String> {
+fn request(command: &[String]) -> Result<(String, PathBuf), String> {
     let words: Vec<&str> = command.iter().map(String::as_str).collect();
     let ["dotnet", "test", rest @ ..] = words.as_slice() else {
         return Err("only `dotnet test` can be narrowed so far".into());
@@ -347,10 +341,8 @@ fn request(command: &[String]) -> Result<Request<'_>, String> {
             }
         }
     }
-    Ok(Request {
-        filter: filter.ok_or("no --filter says which tests are wanted")?,
-        target: target.unwrap_or(Path::new(".")),
-    })
+    let filter = filter.ok_or("no --filter says which tests are wanted")?;
+    Ok((filter.into(), project(target.unwrap_or(Path::new(".")))?))
 }
 
 fn plan(filter: &str, project: PathBuf) -> Result<Plan, String> {
@@ -499,11 +491,10 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
         say!("cat-tool: running it as it is: {why}");
         ordinary(command)
     };
-    let (filter, project) =
-        match request(command).and_then(|request| Ok((request.filter, project(request.target)?))) {
-            Ok(found) => found,
-            Err(why) => return as_it_is(&why),
-        };
+    let (filter, project) = match request(command) {
+        Ok(found) => found,
+        Err(why) => return as_it_is(&why),
+    };
     let folder = project.with_file_name("obj/cat");
     // The files are read only once it's this run's turn.
     let lock = fs::create_dir_all(&folder).and_then(|()| {
@@ -515,7 +506,7 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
         Ok(lock) => lock,
         Err(e) => return as_it_is(&format!("{}: {e}", folder.display())),
     };
-    let plan = match plan(filter, project.clone()) {
+    let plan = match plan(&filter, project) {
         Ok(plan) => plan,
         Err(why) => return as_it_is(&why),
     };
@@ -569,7 +560,7 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
     if let Some(why) = doubt.filter(|_| !ran) {
         return as_it_is(why);
     }
-    if status.success() && !still_holds(&plan, filter) {
+    if status.success() && !still_holds(&plan, &filter) {
         return as_it_is("files changed meanwhile, so the result above doesn't count");
     }
     say!(
