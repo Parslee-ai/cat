@@ -28,15 +28,19 @@ def snapshot(repo, ref):
     ).stdout.strip()
 
 
-def check_tree(repo, oid, command, timeout, objects):
+def check_tree(repo, oid, command, timeout, objects, tree=None):
     start = time.monotonic()
     with tempfile.TemporaryDirectory(dir=repo.parent) as scratch:
         # Only run trusted inputs. Keep each check's index, files and outputs private.
         env = os.environ.copy()
-        for key in ("CAT_REPLAY_GIT_DIR", "CAT_REPLAY_COMMIT"):
+        for key in ("CAT_REPLAY_GIT_DIR", "CAT_REPLAY_COMMIT", "CAT_REPLAY_TREE"):
             env.pop(key, None)
         if objects:
-            env.update(CAT_REPLAY_GIT_DIR=str(repo), CAT_REPLAY_COMMIT=oid)
+            env["CAT_REPLAY_GIT_DIR"] = str(repo)
+            if tree is None:
+                env["CAT_REPLAY_COMMIT"] = oid
+            else:
+                env["CAT_REPLAY_TREE"] = tree
         else:
             # Give each concurrent checkout its own Git metadata. Only the
             # object database is shared, read-only through alternates.
@@ -67,9 +71,10 @@ def check_tree(repo, oid, command, timeout, objects):
                     verdict = "fail:" + key
         except subprocess.TimeoutExpired:
             code, verdict = None, "timeout"
-    return dict(
-        commit=oid, verdict=verdict, exit=code, seconds=time.monotonic() - start
-    )
+    run = dict(commit=oid, verdict=verdict, exit=code, seconds=time.monotonic() - start)
+    if tree is not None:
+        run["tree"] = tree
+    return run
 
 
 def borrow_objects(repo, source):
@@ -289,7 +294,10 @@ def replay(
     objects=False,
     all_subsets=False,
     onto=False,
+    share_trees=False,
 ):
+    if share_trees and not (objects and share):
+        raise ValueError("tree sharing requires a shared object-only check")
     start = time.monotonic()
     cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
     source = Path(source).resolve()
@@ -311,18 +319,32 @@ def replay(
             for head in heads:
                 git(repo, "merge-base", "--is-ancestor", base, head)
         cases, runs, claims = [], [], {}
+        trees = {}
+        if share_trees and onto:
+            trees.update(c for c in controls.values() if c)
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
 
             def request(oid, fresh=False):
-                if fresh or not share or oid not in claims:
+                if share_trees and oid not in trees:
+                    trees[oid] = git(repo, "rev-parse", oid + "^{tree}").stdout.strip()
+                identity = trees.get(oid, oid)
+                if fresh or not share or identity not in claims:
                     ix = len(runs)
                     runs.append(
-                        pool.submit(check_tree, repo, oid, command, timeout, objects)
+                        pool.submit(
+                            check_tree,
+                            repo,
+                            oid,
+                            command,
+                            timeout,
+                            objects,
+                            trees.get(oid),
+                        )
                     )
                     if not fresh:
-                        claims[oid] = ix
+                        claims[identity] = ix
                     return ix
-                return claims[oid]
+                return claims[identity]
 
             merged = {}
             for size in range(2, (len(heads) if all_subsets else 2) + 1):
@@ -353,6 +375,9 @@ def replay(
                         case["result"] = "merge-conflict"
                         continue
                     commit, tree = result
+                    if share_trees:
+                        trees[commit] = tree
+                        case["commits"] = [base, *individuals, commit]
                     case.update(
                         tree=tree,
                         checks=[request(x) for x in (base, *individuals, commit)],
@@ -367,7 +392,10 @@ def replay(
                 last = results[-1]
                 outcome = last["verdict"]
                 if outcome.startswith("fail:"):
-                    ix = request(last["commit"], fresh=True)
+                    ix = request(
+                        case["commits"][-1] if share_trees else last["commit"],
+                        fresh=True,
+                    )
                     case["repeat"] = ix
                     outcome = (
                         "interaction"
@@ -381,6 +409,7 @@ def replay(
             schema=1,
             base=base,
             shared=share,
+            share_trees=share_trees,
             onto=onto,
             control_trees={h: c[1] if c else None for h, c in controls.items()}
             if onto
@@ -420,9 +449,18 @@ if __name__ == "__main__":
         help="apply up to 16 tips separately and together to the proposed base",
     )
     parser.add_argument("--independent", action="store_true")
+    parser.add_argument(
+        "--share-trees",
+        action="store_true",
+        help="use CAT_REPLAY_TREE instead of CAT_REPLAY_COMMIT for a pure source check",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.share_trees and (args.batch or args.independent or not args.objects):
+        parser.error(
+            "--share-trees requires --objects without --independent or --batch"
+        )
     if args.batch and (args.independent or args.all_subsets or args.onto):
         parser.error(
             "--batch cannot be combined with --independent, --onto or --all-subsets"
@@ -437,6 +475,7 @@ if __name__ == "__main__":
             objects=args.objects,
             all_subsets=args.all_subsets,
             onto=args.onto,
+            share_trees=args.share_trees,
         )
     )
     print(json.dumps(report))

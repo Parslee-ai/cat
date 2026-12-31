@@ -149,6 +149,45 @@ print("PASS")""",
         with self.assertRaisesRegex(ValueError, "already included"):
             replay(self.root, base, ["base", "other.rs"], ["false"], onto=True)
 
+    def test_tree_sharing_requires_explicit_scope(self):
+        for settings in ({}, {"objects": True, "share": False}):
+            with self.assertRaises(ValueError):
+                self.run_checks("print('PASS')", share_trees=True, **settings)
+
+    def test_identical_trees_share_but_each_failed_pair_repeats(self):
+        alias = self.advance("base", "api.rs", EDITS["rust"]["api.rs"])
+        script = """import os, subprocess
+assert "CAT_REPLAY_COMMIT" not in os.environ
+def read(name):
+    return subprocess.check_output(["git", "--git-dir", os.environ["CAT_REPLAY_GIT_DIR"],
+        "cat-file", "blob", os.environ["CAT_REPLAY_TREE"] + ":" + name])
+if b"currency" in read("api.rs") and read("caller.rs"):
+    print("FAIL incompatible")
+    exit(1)
+print("PASS")"""
+        for onto in (False, True):
+            data = replay(
+                self.root,
+                "base",
+                ["api.rs", alias, "caller.rs"],
+                [sys.executable, "-c", script],
+                objects=True,
+                share_trees=True,
+                onto=onto,
+            )
+            self.assertEqual(len(data["runs"]), 6)
+            same, left, right = data["cases"]
+            self.assertEqual(same["result"], "pass")
+            self.assertEqual(len(set(same["checks"])), 2)
+            self.assertEqual(left["checks"], right["checks"])
+            self.assertNotEqual(left["commits"][-1], right["commits"][-1])
+            self.assertNotEqual(left["repeat"], right["repeat"])
+            for case in (left, right):
+                self.assertEqual(case["result"], "interaction")
+                repeat = data["runs"][case["repeat"]]
+                self.assertEqual(repeat["tree"], case["tree"])
+                self.assertEqual(repeat["commit"], case["commits"][-1])
+
     def test_no_proof(self):
         for command in ["pass", "print('FAIL E'); exit(1)", "exit(2)"]:
             data = self.run_checks(command)
