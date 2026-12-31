@@ -112,3 +112,77 @@ class Assignments(unittest.TestCase):
                 self.inspect(bad, self.base, self.plan)
         with self.assertRaises(ValueError):
             self.inspect(self.plan, "b" * 40)
+
+
+class Delivery(unittest.TestCase):
+    def setUp(self):
+        import delivery
+
+        self.delivery = delivery
+        self.base = "a" * 40
+        self.plan = [
+            self.base,
+            [["fee", "Rush", 750], ["fee", "Express", 0], ["other", 1, 2]],
+            [[0, 0], [1, 500]],
+            [[2], [1], [0]],
+            [[2]],
+        ]
+        self.args = ("round1", ["one", "two", "three"], self.plan, self.base)
+        self.messages = delivery.notices(*self.args)
+        self.a, self.b = self.messages
+
+    def test_only_affected_selections_and_recipients(self):
+        self.assertEqual(
+            list(self.messages.values()),
+            [
+                dict(recipient=0, peer=1, selections=[0, 1]),
+                dict(recipient=1, peer=0, selections=[1, 2]),
+            ],
+        )
+        for word in ("Rush", "fee", "one", "round1"):
+            self.assertNotIn(word, json.dumps(self.messages))
+
+    def test_deadline_is_first_affected_submit(self):
+        records = [
+            [1, "submit", 2, None],
+            [2, "send", 0, self.a],
+            [2, "send", 1, self.b],
+            [3, "ack", 0, self.a],
+            [4, "submit", 1, None],
+            [4, "ack", 1, self.b],
+            [5, "submit", 0, None],
+            [6, "submit", 1, None],
+            [7, "ack", 0, self.a],
+        ]
+        self.assertEqual(
+            self.delivery.audit(*self.args, records), {self.a: "early", self.b: "late"}
+        )
+        self.assertEqual(
+            self.delivery.audit(*self.args, records[:6])[self.a], "incomplete"
+        )
+        del records[5]
+        self.assertEqual(
+            self.delivery.audit(*self.args, records)[self.b], "unconfirmed"
+        )
+
+    def test_wrong_dispatch_or_sequence(self):
+        send = [2, "send", 0, self.a]
+        for events in (
+            [[2, "ack", 0, self.a]],
+            [send, [1, "ack", 0, self.a]],
+            [send, [3, "ack", 1, self.a]],
+            [send, [3, "submit", False, None]],
+            [send, send],
+        ):
+            with self.assertRaises(ValueError):
+                self.delivery.audit(*self.args, events)
+        for task, roster in (
+            ("round2", self.args[1]),
+            ("round1", ["two", "one", "three"]),
+            ("round1", ["one", "one", "three"]),
+        ):
+            with self.assertRaises(ValueError):
+                self.delivery.audit(task, roster, self.plan, self.base, [send])
+        self.plan[2][0][1] = 500
+        with self.assertRaises(ValueError):
+            self.delivery.audit(*self.args, [send])
