@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fixture import fixture, EDITS
-from replay import batch, git, snapshot
+from replay import ControlHistory, batch, git, snapshot
 
 
 class LandingTest(unittest.TestCase):
@@ -79,6 +79,54 @@ print('PASS')""")
         self.assertFalse(result["current"])
         self.assertEqual(result["result"], "stale")
         self.assertEqual(result["previous_result"], "pass")
+
+    def test_base_change_stops_queued_checks_and_clears_history(self):
+        git(self.root, "branch", "landing", "base")
+        log = self.root / "calls"
+        script = f"""from pathlib import Path
+import subprocess
+with Path({str(log)!r}).open('a') as out:
+    out.write('x')
+subprocess.run(['git','-C',{str(self.root)!r},'branch','-f','landing','api.rs'], check=True)
+print('PASS')"""
+        history = ControlHistory("reuse")
+        history.passes["old"] = 1
+        result = batch(
+            self.root,
+            "landing",
+            self.heads,
+            [sys.executable, "-c", script],
+            jobs=1,
+            history=history,
+        )
+        self.assertEqual(result["result"], "stale")
+        self.assertFalse(result["current"])
+        self.assertFalse(history.passes)
+        self.assertEqual(log.read_text(), "x")
+        self.assertNotIn("reproducing_heads", result)
+
+    def test_deleted_head_stops_repeat_of_failed_combination(self):
+        git(self.root, "branch", "moving", "caller.rs")
+        log = self.root / "calls"
+        script = f"""from pathlib import Path
+import subprocess
+if Path('caller.rs').read_text() and 'currency' in Path('api.rs').read_text():
+    with Path({str(log)!r}).open('a') as out:
+        out.write('x')
+    subprocess.run(['git','-C',{str(self.root)!r},'branch','-D','moving'], capture_output=True)
+    print('FAIL caller')
+    exit(1)
+print('PASS')"""
+        result = batch(
+            self.root,
+            "base",
+            ["api.rs", "moving"],
+            [sys.executable, "-c", script],
+            jobs=1,
+        )
+        self.assertEqual(result["result"], "stale")
+        self.assertEqual(log.read_text(), "x")
+        self.assertNotIn("diagnostic", result)
 
     def test_invalid_controls_never_prove_an_interaction(self):
         result = self.check("print('FAIL invalid'); exit(1)")

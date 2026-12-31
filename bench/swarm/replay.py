@@ -9,6 +9,7 @@ from pathlib import Path
 import resource
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -164,6 +165,42 @@ def batch(
                 cache[group] = combine(repo, prefix[0], group[-1]) if prefix else None
             return cache[group]
 
+        # A worker may have waited behind a long build. Resolve all moving
+        # names in one Git call per launch. Once stale, never resume this
+        # batch, even if the original tips later reappear.
+        stale = threading.Event()
+        moving = [
+            (ref + "^{commit}", oid) for ref, oid in zip(refs, pinned) if ref != oid
+        ]
+
+        def withdrawn():
+            if history is not None:
+                history.passes.clear()
+            return dict(
+                report,
+                cases=[],
+                result="stale",
+                current=False,
+                elapsed=time.monotonic() - start,
+            )
+
+        def obsolete():
+            if stale.is_set():
+                return True
+            if moving:
+                names, expected = zip(*moving)
+                live = git(
+                    source,
+                    "rev-parse",
+                    "--revs-only",
+                    "--end-of-options",
+                    *names,
+                    check=False,
+                )
+                if live.returncode or live.stdout.splitlines() != list(expected):
+                    stale.set()
+            return stale.is_set()
+
         def check(group):
             case = dict(heads=list(group))
             candidate = compose(group)
@@ -171,9 +208,13 @@ def batch(
                 case["result"] = "merge-conflict"
                 return case
             commit, tree = candidate
+            if obsolete():
+                return dict(case, result="stale")
             run = check_tree(repo, commit, command, timeout, objects)
             case.update(tree=tree, result=run["verdict"], runs=[run])
             if run["verdict"].startswith("fail:") and len(group) > 1:
+                if obsolete():
+                    return dict(case, result="stale")
                 repeat = check_tree(repo, commit, command, timeout, objects)
                 case["runs"].append(repeat)
                 if repeat["verdict"] != run["verdict"]:
@@ -204,9 +245,11 @@ def batch(
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
             measured = dict(zip(pending, pool.map(check, pending)))
             # Never attribute an interaction using a remembered control.
-            if prior and measured[group]["result"] != "pass":
+            if prior and not stale.is_set() and measured[group]["result"] != "pass":
                 refresh = [part for part in prior if part not in measured]
                 measured.update(zip(refresh, pool.map(check, refresh)))
+        if stale.is_set():
+            return withdrawn()
         if history is not None:
             disagreements = []
             for part, origin in prior.items():
@@ -244,6 +287,8 @@ def batch(
                     break
                 smaller = tuple(x for x in group if x != member)
                 trial = check(smaller)
+                if stale.is_set():
+                    return withdrawn()
                 cases.append(trial)
                 if trial["result"] == outcome:
                     group = smaller
