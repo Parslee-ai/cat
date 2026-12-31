@@ -141,8 +141,9 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 
 Partly. On one repository's next 15 merges the median wait for 105 checks fell
 from 210 s to 39 s. In 3 of 1,256 reuses the check failed when run for real, each
-time a check that fails at random. On another repository's Node tests CAT was slower than path rules people keep by hand. On its C#
-tests the median fell from 144 s to 1 s, and CAT found a file those rules missed.
+time a check that fails at random. On another repository's Node tests CAT was
+slower than path rules people keep by hand. On one of its C# projects the median
+fell from 144 s to 1 s, and CAT found a file those rules had missed.
 [Everything measured, including what failed](docs/proof.md).
 
 ## License

@@ -142,7 +142,7 @@ one merge to the next, as a developer's checkout does.
 | Total time | 2,176 s | 721 s |
 
 CAT reused 9 passes of 14 and none was wrong. B's own reuse rule, a list of paths
-people keep, matched none of these 15. Over B's last 173 merges that changed C#,
+people keep for all its API tests together, matched none of these 15. Over B's last 173 merges that changed C#,
 130 left this project's inputs alone. Processor time was not measured reliably,
 because the compiler and test runner are separate programs.
 
@@ -155,7 +155,10 @@ again.
 
 Limits: one project, few merges. The entry was written from what CAT saw and then
 shortened by hand: folder listings made by a build guard were left out, and the
-sandbox did not enforce it.
+sandbox did not enforce it. CAT's own entry has since run unedited and enforced,
+and its pass was reused, but any file added or removed under three large folders
+makes it run. By their changed files, it would have been reused on 49 of those
+173 merges, and the shortened one on 130.
 
 ## What went wrong on the way
 
