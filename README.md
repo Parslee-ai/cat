@@ -20,6 +20,28 @@ cat-tool why lint
 cat-tool stats
 ```
 
+## A few C# tests from a large project
+
+`dotnet test --filter` compiles the whole test project to run the few tests you
+asked for. Put `cat-tool slice --` in front of the same command:
+
+```sh
+cat-tool slice -- dotnet test tests/Api.Tests --filter "FullyQualifiedName~InvoiceTests"
+```
+
+CAT reads the project's source, finds the files those tests need, and compiles
+only those. Referenced projects are built as usual. It changes nothing in the
+repository: the build goes to `obj/cat` beside the ordinary one.
+
+It runs your command unchanged, and says why, when it can't be sure: a filter it
+can't read, tests that look through their own assembly, a small project, or a
+build error that a missing file could explain.
+
+It answers "did my edit work?", not "can this land?". A mistake in a test file it
+left out goes unseen, so keep the full run in your gate. One wrong pass is known
+to be possible: application code that searches every loaded assembly won't find
+the types that were left out.
+
 ## A repository's checks
 
 List a repository's checks and what each one reads in `cat.toml`, at its top:

@@ -505,7 +505,9 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
             .write_all(&line)
             .and_then(|()| stdout.write_all(b"\n"));
         let line = String::from_utf8_lossy(&line);
-        ran |= line.contains("Passed!  -") || line.contains("Failed!  -");
+        ran |= ["Passed!  -", "Failed!  -", "Skipped! -"]
+            .iter()
+            .any(|summary| line.contains(summary));
         if line.contains("No test matches") || line.contains("No test is available") {
             doubt = Some("it found no tests");
         } else if doubt.is_none() && blames_slice(&line, &plan) {
