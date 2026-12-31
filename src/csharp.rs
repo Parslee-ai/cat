@@ -189,13 +189,14 @@ fn arguments(tokens: &[Token], open: usize) -> String {
     let mut depth = 0;
     let mut text = String::new();
     for token in &tokens[open..] {
+        depth -= i32::from(token == &Token::Mark(b')'));
         match token {
-            Token::Mark(b'(') => depth += 1,
-            Token::Mark(b')') => depth -= 1,
+            _ if depth == 0 => {}
             Token::Word(word) => text += word,
             Token::Text(content) => text += &format!("\"{content}\""),
             Token::Mark(byte) => text.push(char::from(*byte)),
         }
+        depth += i32::from(token == &Token::Mark(b'('));
         if depth == 0 {
             break;
         }
