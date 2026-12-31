@@ -6,7 +6,7 @@ import sys
 import tempfile
 import json
 
-from replay import git, replay
+from replay import batch, git, replay
 
 FILES = {
     "rust": {
@@ -36,12 +36,38 @@ EDITS = {
 }
 
 
-def fixture(root, language):
+def capacity(language):
+    # Three independent reservations exceed a budget of two only together.
+    if language == "rust":
+        files = {
+            name + ".rs": "pub const COST: usize = 0;"
+            for name in ("api", "caller", "other")
+        }
+        files["lib.rs"] = (
+            "mod api; mod caller; mod other; const _: () = assert!(api::COST+caller::COST+other::COST <= 2);"
+        )
+    else:
+        files = {
+            name + ".cs": "class " + name + " { public const int Cost = 0; }"
+            for name in ("Api", "Caller", "Other")
+        }
+        files[
+            "Api.cs"
+        ] += " class Budget { const int Check = 1 / (Api.Cost + Caller.Cost + Other.Cost <= 2 ? 1 : 0); }"
+    return files, {
+        k: v.replace("Cost = 0", "Cost = 1").replace("usize = 0", "usize = 1")
+        for k, v in files.items()
+        if k != "lib.rs"
+    }
+
+
+def fixture(root, language, three=False):
+    files, edits = capacity(language) if three else (FILES[language], EDITS[language])
     git(root, "init", "-q")
-    for name, value in FILES[language].items():
+    for name, value in files.items():
         (root / name).write_text(value)
     git(root, "add", ".")
-    for name, value in [("base", None), *EDITS[language].items()]:
+    for name, value in [("base", None), *edits.items()]:
         if value is not None:
             git(root, "checkout", "--detach", "base")
             (root / name).write_text(value)
@@ -80,8 +106,10 @@ def compiler(language):
     ], "CS7036"
 
 
-def oracle(language):
+def oracle(language, three=False):
     cmd, error = compiler(language)
+    if three:
+        error = "E0080" if language == "rust" else "CS0020"
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode == 0:
         print("PASS")
@@ -109,10 +137,39 @@ def trial(language, share):
         return report
 
 
+def three_way(language):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        fixture(root, language, three=True)
+        args = (
+            root,
+            "base",
+            list(EDITS[language]),
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                language,
+                "capacity-oracle",
+            ],
+        )
+        pairs = replay(*args)
+        combined = batch(*args)
+        if (
+            any(c["result"] != "pass" for c in pairs["cases"])
+            or combined["result"] != "interaction"
+            or combined["reproducing_heads"] != combined["heads"]
+        ):
+            raise RuntimeError((pairs, combined))
+        return dict(pairs=pairs, batch=combined)
+
+
 if __name__ == "__main__":
     lang, mode = sys.argv[1:]
-    if mode == "oracle":
-        sys.exit(oracle(lang))
+    if mode == "three":
+        print(json.dumps(three_way(lang)))
+        sys.exit(0)
+    if mode in ("oracle", "capacity-oracle"):
+        sys.exit(oracle(lang, mode == "capacity-oracle"))
     if mode not in ("shared", "independent"):
-        sys.exit("choose shared or independent")
+        sys.exit("choose shared, independent or three")
     print(json.dumps(trial(lang, mode == "shared")))

@@ -1,0 +1,143 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fixture import fixture, EDITS
+from replay import batch, git, snapshot
+
+
+class LandingTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        fixture(self.root, "rust")
+        self.heads = list(EDITS["rust"])
+
+    def check(self, script, base="base"):
+        return batch(self.root, base, self.heads, [sys.executable, "-c", script])
+
+    def test_isolates_matching_failure_without_dropping_different_diagnostic(self):
+        result = self.check("""from pathlib import Path
+if Path('caller.rs').read_text():
+    if 'currency' in Path('api.rs').read_text():
+        print('FAIL caller')
+        exit(1)
+    if Path('other.rs').read_text():
+        print('FAIL different')
+        exit(1)
+print('PASS')""")
+        self.assertEqual(result["result"], "interaction")
+        self.assertEqual(result["diagnostic"], "caller")
+        self.assertEqual(result["reproducing_heads"], result["heads"][:2])
+        self.assertEqual(result["cases"][5]["result"], "fail:different")
+
+    def test_pairwise_pass_is_insufficient(self):
+        result = self.check("""from pathlib import Path
+if Path('caller.rs').read_text() and Path('other.rs').read_text() and 'currency' in Path('api.rs').read_text():
+    print('FAIL limit')
+    exit(1)
+print('PASS')""")
+        self.assertEqual(result["result"], "interaction")
+        self.assertEqual(result["reproducing_heads"], result["heads"])
+        self.assertEqual([x["result"] for x in result["cases"][5:]], ["pass"] * 3)
+
+    def test_controls_include_latest_base(self):
+        git(self.root, "checkout", "--detach", "base")
+        (self.root / "marker").write_text("new main")
+        git(self.root, "add", "marker")
+        git(
+            self.root,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "advance",
+        )
+        result = self.check(
+            "from pathlib import Path; assert Path('marker').read_text()=='new main'; print('PASS')",
+            base="HEAD",
+        )
+        self.assertEqual(result["result"], "pass")
+        self.assertEqual(len(result["cases"]), 5)
+
+    def test_moving_head_invalidates_report(self):
+        with patch(
+            "replay.snapshot",
+            side_effect=[
+                snapshot(self.root, r)
+                for r in ["base", *self.heads, "base", *reversed(self.heads)]
+            ],
+        ):
+            result = self.check("print('PASS')")
+        self.assertFalse(result["current"])
+        self.assertEqual(result["result"], "stale")
+        self.assertEqual(result["previous_result"], "pass")
+
+    def test_invalid_controls_never_prove_an_interaction(self):
+        result = self.check("print('FAIL invalid'); exit(1)")
+        self.assertEqual(result["result"], "inconclusive-controls")
+        self.assertNotIn("reproducing_heads", result)
+
+    def test_watch_retracts_and_replaces_after_a_new_commit(self):
+        import json
+        import selectors
+        import subprocess
+
+        cli = Path(__file__).resolve().parents[2] / "tools" / "integrate.py"
+        git(self.root, "branch", "moving", "caller.rs")
+        oracle = """from pathlib import Path
+if Path('caller.rs').read_text() and 'currency' in Path('api.rs').read_text():
+    print('FAIL caller')
+    exit(1)
+print('PASS')"""
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                str(cli),
+                "--repo",
+                str(self.root),
+                "--base",
+                "base",
+                "--head",
+                "api.rs",
+                "--head",
+                "moving",
+                "--watch",
+                "1",
+                "--",
+                sys.executable,
+                "-c",
+                oracle,
+            ],
+            stdout=subprocess.PIPE,
+            bufsize=0,
+        ) as watcher:
+            try:
+
+                def read():
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(watcher.stdout, selectors.EVENT_READ)
+                        self.assertTrue(selector.select(timeout=30), "missing state")
+                    return json.loads(watcher.stdout.readline())
+
+                initial = read()
+                self.assertEqual(initial["result"], "interaction")
+                git(self.root, "branch", "-f", "moving", "other.rs")
+                notice = read()
+                self.assertEqual(notice["result"], "stale")
+                self.assertEqual(
+                    notice["superseded"], [initial["base"], *initial["heads"]]
+                )
+                self.assertEqual(read()["result"], "pass")
+                git(self.root, "branch", "-d", "moving")
+                self.assertEqual(read()["result"], "unavailable")
+            finally:
+                watcher.terminate()
