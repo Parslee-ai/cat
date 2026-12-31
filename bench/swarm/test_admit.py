@@ -103,3 +103,101 @@ class AdmissionTests(unittest.TestCase):
             ]:
                 with patch("admit.execute", side_effect=error):
                     self.assertEqual(verify(args, fingerprint(root), ["a"]), expected)
+
+    def test_independent_requests_never_share_pending_or_running_work(self):
+        self.host = Admission(
+            "same", 1, lambda **e: self.events.append(e), independent=True
+        )
+        self.ask("first")
+        self.ask("second")
+        run, _ = self.host.start()
+        self.ask("third")
+        self.host.finish(run, "nonzero")
+        self.assertEqual(list(self.host.pending), ["second", "third"])
+        for _ in range(2):
+            run, _ = self.host.start()
+            self.host.finish(run, "observed-pass")
+        self.assertEqual(
+            [
+                (e["id"], e["run"])
+                for e in self.events
+                if e["status"] in ("nonzero", "observed-pass")
+            ],
+            [("first", 1), ("second", 2), ("third", 3)],
+        )
+
+    def test_meter_reports_cpu_once_per_run_even_with_followers(self):
+        self.ask("1")
+        run, _ = self.host.start()
+        self.ask("2")
+        self.host.finish(run, "observed-pass", child_cpu=0.25, worker_cpu=0.02)
+        self.assertEqual(
+            [e["status"] for e in self.events if "child_cpu" in e], ["finished"]
+        )
+        self.assertEqual(sum(e.get("child_cpu", 0) for e in self.events), 0.25)
+
+    def test_meter_reports_children_of_each_worker(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            suite = root / "suite"
+            suite.write_text("""#!/usr/bin/env python3
+import sys
+name = sys.argv[-1]
+if name == 'bad':
+    sys.exit(1)
+sum(x*x for x in range(100000))
+print(f'test {name} ... ok')
+print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;')
+""")
+            suite.chmod(0o700)
+            key = fingerprint(root)
+            names = ["a", "b", "a", "bad"]
+            lines = "".join(
+                json.dumps(dict(id=str(i), test=n, bundle=key)) + "\n"
+                for i, n in enumerate(names)
+            )
+            program = Path(__file__).resolve().parents[2] / "tools/admit.py"
+            output = subprocess.run(
+                [
+                    sys.executable,
+                    program,
+                    "rust",
+                    root,
+                    "suite",
+                    "--meter",
+                    "--independent",
+                    "--jobs",
+                    "2",
+                ],
+                capture_output=True,
+                text=True,
+                input=lines,
+                timeout=30,
+            )
+            self.assertEqual(output.returncode, 0, output.stderr)
+            events = list(map(json.loads, output.stdout.splitlines()))
+            finished = [e for e in events if e["status"] == "finished"]
+            self.assertEqual(len(finished), 4)
+            admitted = {
+                e["run"]: e["seconds"] for e in events if e["status"] == "admitted"
+            }
+            self.assertEqual(set(admitted), {1, 2, 3, 4})
+            for event in finished:
+                self.assertGreater(event["child_cpu"], 0)
+                self.assertGreaterEqual(event["worker_cpu"], 0)
+                self.assertLessEqual(admitted[event["run"]], event["started"])
+                self.assertLessEqual(event["started"], event["ended"])
+                self.assertLessEqual(event["ended"], event["seconds"])
+            self.assertCountEqual(
+                [
+                    (e["id"], e["status"])
+                    for e in events
+                    if e["status"] in ("observed-pass", "nonzero")
+                ],
+                [
+                    (str(i), "nonzero" if n == "bad" else "observed-pass")
+                    for i, n in enumerate(names)
+                ],
+            )

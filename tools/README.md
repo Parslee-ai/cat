@@ -142,6 +142,37 @@ detect transient changes, external files, runtime or environment changes.
 Run trusted code only in an isolated environment. Keep all normal checks and
 compare them independently. A larger batch can mask order-dependent faults.
 
+### Account for concurrent verification
+
+For a controlled comparison run the same input and worker count twice.
+Use `--independent` for one execution per request, including repeats.
+Omit it for normal exact sharing. Keep `--limit 1` on both sides. Use
+only interchangeable, independently repeatable requests for this test.
+A required independent audit must always have its own execution.
+
+Add `--meter` to both arms to report costs once per physical run. Match
+`finished` to `admitted` by run number within one worker session. Include
+later `joined` requests when accounting for consumers. Never sum a run's CPU
+once per consumer. The additional fields are in seconds.
+
+| Field | Meaning |
+| --- | --- |
+| `started`, `ended` | Monotonic offsets from session startup around verification, including both bundle checks |
+| `child_cpu` | User and system CPU of children reaped by the worker during verification |
+| `worker_cpu` | Worker process CPU over that interval, including validation |
+
+Metering uses a separate process for each worker so concurrent child CPU
+does not leak into another run's measurements. A missing measurement is
+unknown. A stale input can prevent the test process from starting. Only
+classify a repeated run as duplicate work when the host establishes input
+and execution equivalence and verifies the results. Record submissions
+and actual blocked intervals at the caller.
+
+Measure total cost separately around the full command, including pool
+startup, coordination and shutdown. Existing build servers and remote
+work need their own accounting. Repeat without metering to measure
+ordinary latency. Process startup can dominate a short test.
+
 ## Choose which pairs to check first
 
 When there is no proposed landing group yet, use a small speculative budget
