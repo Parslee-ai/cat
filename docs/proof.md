@@ -256,6 +256,21 @@ of the test file took 671 s of processor time without CAT and 37 s with it.
 An edit to the application gains less because the application itself is still
 compiled whole.
 
+**Three at once.** Three copies, each with a different edit and its own class of
+tests, started together. This is the time until the last of the three finished,
+in rounds that took turns going first, with the compiler server on:
+
+| Edited in each copy | `dotnet test --filter` | with `cat-tool slice` |
+| --- | --- | --- |
+| A test file | 289, 203, 174, 185 s | 29, 28, 24, 26 s |
+| The application | 249, 161, 156 s | 224, 178, 223 s |
+
+So three agents editing tests got their answers 7 to 10 times sooner, and three
+editing the application gained nothing. Every run passed, and both commands ran
+the same number of tests each time. A first round of each kind, with full
+builds, is left out. The load was 36 to 155. Every edit was an added comment, and
+scripts stood in for the agents.
+
 **The same answer.** 24 test files picked at random gave the same test names and
 outcomes as the whole project, 1,142 tests in all. One of them matched no tests.
 In 2 of the 24 CAT ended up running the ordinary command.
@@ -265,10 +280,11 @@ typed, 190 were narrowed, to a median of 10 files and at most 232. Between them 
 select 10,594 tests, and none lost the file declaring it. This compares names
 with a listing; it does not run them. The other 50 ran as typed.
 
-**Broken helpers.** A random method was made to throw in a file that a random test
-file relies on, 15 times. The slice failed 8 times. It passed 3 times, and so did
-the whole project. In the other 4 CAT ended up running the ordinary command; in 3
-of those the planted line did not compile. None passed wrongly.
+**Broken helpers.** A random method was changed to throw in a file that a random
+test file relies on, 20 times. In 6 of them the planted line did not compile, which
+tests nothing here. Of the other 14, the slice's tests failed 8 times, and 5 times
+they passed, as they did in the whole project. Once CAT ran the ordinary command.
+None passed wrongly.
 
 ### What a reviewer broke
 
@@ -293,12 +309,12 @@ files, so a small project is compiled whole.
 
 ### What this does not show
 
-One project, one class timed, and three rounds of each edit. The timings, the 24 files
-and the filters come from builds made before the last fixes for the reviewer's
+One project, one Mac, and three or four rounds of each edit. The three at once were
+timed on the merged build. The one-at-a-time timings, the 24 files and the filters come from builds made before the last fixes for the reviewer's
 findings, and the broken helpers from the build before the final one. An edit to
 a referenced project while it is being built can be missed, as it can with
 ordinary `dotnet test`. No agent has used it for
-its own work yet, and nobody has measured many agents using it at once.
+its own work yet, and more than three at once has not been measured.
 
 ## What went wrong on the way
 
