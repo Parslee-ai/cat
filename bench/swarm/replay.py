@@ -68,6 +68,133 @@ def check_tree(repo, oid, command, timeout, objects):
     )
 
 
+def borrow_objects(repo, source):
+    # Historical PR tips may still exist locally after their refs disappear.
+    # Read objects directly, write every synthetic tree only in scratch.
+    object_dir = git(
+        source, "rev-parse", "--path-format=absolute", "--git-path", "objects"
+    ).stdout.removesuffix("\n")
+    if "\n" in object_dir:
+        raise ValueError("unsupported object path")
+    fmt = git(source, "rev-parse", "--show-object-format").stdout.strip()
+    git(repo.parent, "init", "--quiet", "--bare", "--object-format=" + fmt, str(repo))
+    (repo / "objects/info/alternates").write_text(object_dir + "\n")
+
+
+def combine(repo, a, b):
+    merged = git(repo, "merge-tree", "--write-tree", a, b, check=False)
+    if merged.returncode == 1:
+        return None
+    merged.check_returncode()
+    tree = merged.stdout.strip()
+    commit = git(
+        repo,
+        "-c",
+        "user.name=Replay",
+        "-c",
+        "user.email=replay@example.invalid",
+        "commit-tree",
+        tree,
+        "-p",
+        a,
+        "-p",
+        b,
+        "-m",
+        "combined",
+    ).stdout.strip()
+    return commit, tree
+
+
+def batch(source, base, heads, command, jobs=2, timeout=120, objects=False):
+    """Check a proposed landing order, with independent controls on the same base."""
+    start = time.monotonic()
+    source = Path(source).resolve()
+    refs = [base, *heads]
+
+    def pin():
+        return [snapshot(source, x) for x in refs]
+
+    pinned = pin()
+    base, *heads = pinned
+    if not 2 <= len(heads) <= 8 or len(set(pinned)) != len(pinned):
+        raise ValueError("supply two to eight distinct heads different from base")
+    if jobs < 1 or timeout <= 0 or not command:
+        raise ValueError("positive jobs and timeout and an oracle command required")
+    report = dict(schema=1, base=base, heads=heads, objects=objects, cases=[])
+    with tempfile.TemporaryDirectory() as root:
+        repo = Path(root) / "scratch"
+        borrow_objects(repo, source)
+        for head in heads:
+            git(repo, "merge-base", base, head)
+            if (
+                git(
+                    repo, "merge-base", "--is-ancestor", head, base, check=False
+                ).returncode
+                == 0
+            ):
+                raise ValueError("head already included in the proposed base")
+        cache = {(): (base, git(repo, "rev-parse", base + "^{tree}").stdout.strip())}
+
+        def compose(group):
+            if group not in cache:
+                prefix = compose(group[:-1])
+                cache[group] = combine(repo, prefix[0], group[-1]) if prefix else None
+            return cache[group]
+
+        def check(group):
+            case = dict(heads=list(group))
+            candidate = compose(group)
+            if candidate is None:
+                case["result"] = "merge-conflict"
+                return case
+            commit, tree = candidate
+            run = check_tree(repo, commit, command, timeout, objects)
+            case.update(tree=tree, result=run["verdict"], runs=[run])
+            if run["verdict"].startswith("fail:") and len(group) > 1:
+                repeat = check_tree(repo, commit, command, timeout, objects)
+                case["runs"].append(repeat)
+                if repeat["verdict"] != run["verdict"]:
+                    case["result"] = "inconclusive-repeat"
+            return case
+
+        group = tuple(heads)
+        controls = [()] + [(x,) for x in heads]
+        # Populate the prefix cache serially. Only oracle executions run in parallel.
+        for part in [*controls, group]:
+            compose(part)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            cases = list(pool.map(check, [*controls, group]))
+        report["cases"] = cases
+        outcome = cases[-1]["result"]
+        if any(c["result"] != "pass" for c in cases[:-1]):
+            outcome = "inconclusive-controls"
+        elif outcome.startswith("fail:"):
+            # Shrink only on a stable matching failure. A passing batch never
+            # implies its subsets pass. Keep order, and never blame one author.
+            for member in heads:
+                if len(group) <= 2:
+                    break
+                smaller = tuple(x for x in group if x != member)
+                trial = check(smaller)
+                cases.append(trial)
+                if trial["result"] == outcome:
+                    group = smaller
+            report["reproducing_heads"] = list(group)
+            report["diagnostic"] = outcome[5:]
+            outcome = "interaction"
+        report["result"] = outcome
+    try:
+        current = pin() == pinned
+    except subprocess.CalledProcessError:
+        current = False
+    report["current"] = current
+    if not current:
+        report["previous_result"] = report["result"]
+        report["result"] = "stale"
+    report["elapsed"] = time.monotonic() - start
+    return report
+
+
 def replay(
     source, base, heads, command, jobs=2, timeout=120, share=True, objects=False
 ):
@@ -82,16 +209,7 @@ def replay(
         raise ValueError("positive jobs and timeout and an oracle command required")
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
-        # Historical PR tips may still exist locally after their refs disappear.
-        # Read objects directly, write every synthetic tree only in scratch.
-        object_dir = git(
-            source, "rev-parse", "--path-format=absolute", "--git-path", "objects"
-        ).stdout.removesuffix("\n")
-        if "\n" in object_dir:
-            raise ValueError("unsupported object path")
-        fmt = git(source, "rev-parse", "--show-object-format").stdout.strip()
-        git(root, "init", "--quiet", "--bare", "--object-format=" + fmt, str(repo))
-        (repo / "objects/info/alternates").write_text(object_dir + "\n")
+        borrow_objects(repo, source)
         for head in heads:
             git(repo, "merge-base", "--is-ancestor", base, head)
         cases, runs, claims = [], [], {}
@@ -111,30 +229,13 @@ def replay(
             for a, b in itertools.combinations(heads, 2):
                 if git(repo, "merge-base", "--all", a, b).stdout.splitlines() != [base]:
                     raise ValueError("heads must fork from the specified common base")
-                merged = git(repo, "merge-tree", "--write-tree", a, b, check=False)
                 case = dict(heads=[a, b])
                 cases.append(case)
-                if merged.returncode == 1:
+                result = combine(repo, a, b)
+                if result is None:
                     case["result"] = "merge-conflict"
                     continue
-                merged.check_returncode()
-                tree = merged.stdout.strip()
-                # Give the combination a real detached HEAD in the disposable clone.
-                commit = git(
-                    repo,
-                    "-c",
-                    "user.name=Replay",
-                    "-c",
-                    "user.email=replay@example.invalid",
-                    "commit-tree",
-                    tree,
-                    "-p",
-                    a,
-                    "-p",
-                    b,
-                    "-m",
-                    "combined",
-                ).stdout.strip()
+                commit, tree = result
                 case.update(
                     tree=tree, checks=[request(x) for x in (base, a, b, commit)]
                 )
@@ -181,21 +282,21 @@ if __name__ == "__main__":
         action="store_true",
         help="run a Git-aware oracle in an empty directory",
     )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="check all heads in order against the supplied landing base",
+    )
     parser.add_argument("--independent", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    print(
-        json.dumps(
-            replay(
-                args.repo,
-                args.base,
-                args.head,
-                command,
-                args.jobs,
-                args.timeout,
-                not args.independent,
-                args.objects,
-            )
-        )
+    if args.batch and args.independent:
+        parser.error("--independent applies only to pairwise replay")
+    common = (args.repo, args.base, args.head, command, args.jobs, args.timeout)
+    report = (
+        batch(*common, objects=args.objects)
+        if args.batch
+        else replay(*common, share=not args.independent, objects=args.objects)
     )
+    print(json.dumps(report))

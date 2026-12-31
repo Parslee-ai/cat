@@ -1,0 +1,65 @@
+# Check a proposed landing batch
+
+Run this from a trusted CAT checkout with Git 2.38+ and Python 3.10+ on
+Linux or macOS. Supply an independent check and two to eight local refs in
+landing order. For example, watch a team’s local branches every 15 seconds.
+
+```sh
+python3 tools/integrate.py --repo /path/to/project --base origin/main \
+  --head topic-one --head topic-two --head topic-three --watch 15 \
+  -- /absolute/path/to/trusted-check
+```
+
+**Only use trusted code and refs.** Checkouts isolate files, not user
+permissions. A moving ref may introduce new executable code. Run checks in
+a disposable environment without credentials. Stop the observer before
+changing its configuration or the check itself.
+
+The check runs in a fresh checkout for each snapshot. Print exactly `PASS`
+and exit 0 only after verifying that the intended work ran. For a known
+failure print `FAIL diagnostic-id` and exit 1. Use a stable, specific code
+with ASCII letters, digits, dot, dash or underscore, up to 80 characters.
+Other outcomes are inconclusive. Keep output small. The default is two
+workers and a 120-second timeout per check. The timeout excludes Git and
+does not manage grandchildren. For checks that read Git objects directly
+see [object mode](../bench/swarm/README.md#source-checks-without-checkout).
+
+With three heads the first five checks cover main, main with each change
+alone and main with all three in order. Even if the branches started at
+different revisions, all controls include the same proposed base. The
+combined tree is built by successive Git merges in a temporary repository.
+No active worktree is changed. Compare the returned tree with the actual
+landing tree. Conflict resolutions, generators or rebasing may change it.
+
+A failed combination needs a second matching failure and passing controls
+to count as an interaction. The observer then tries removing each member in
+order. It retains a smaller reproducer only when the same diagnostic repeats.
+This is one reproducer, not necessarily the smallest or only one. A passing
+batch says nothing about whether an earlier subset could have shipped safely.
+Run the normal gate on every actual landing.
+
+## Consuming the stream
+
+Each line replaces the prior observation for this invocation. `refs` lists
+the base followed by heads. `cases` lists the base, individual controls,
+the whole group, then any attempts to shrink the failing group. The whole
+group is at index `len(heads) + 1`. Every evaluated case includes its tree
+and check observations. Synthetic commit IDs are temporary.
+
+* For a current `interaction`, route `diagnostic`, the tree and
+  `reproducing_heads` to those contributors. Never attribute sole fault.
+* Withdraw the old finding on `stale`, `unavailable` or any inconclusive
+  result. Discard `previous_result` for current decisions. A missing ref
+  can recover when it reappears. If the observer dies, expire its findings.
+* Stable refs do not trigger repeated checks. The observer rereads the
+  latest local refs after each interval, including after a long check.
+  It never fetches, reads dirty files or writes to a remote. Refresh refs
+  through the normal workflow. Restart after an infrastructure failure.
+* Without `--watch`, exits are 0 for pass, 1 for an interaction or merge
+  conflict, 2 for missing or inconclusive evidence. Use only as advice.
+
+To reproduce the higher-order compiler cases, run
+`python3 bench/swarm/fixture.py rust three` and
+`python3 bench/swarm/fixture.py csharp three`. Each change reserves one
+of two available units. All pairs compile, but all three together exceed
+the budget. See the [pilot](../docs/swarm.md) for the outcome criteria.
