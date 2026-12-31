@@ -74,3 +74,23 @@ class RankRefTests(unittest.TestCase):
         for invalid in (second, self.a, self.commit("unrelated")):
             with self.assertRaisesRegex(ValueError, "one fork point"):
                 rank.fork_pairs(self.repo, first, [invalid])
+
+    def test_screen_walk_matches_per_head_git_across_merge_and_gap(self):
+        gap = self.commit("gap", self.a)
+        merge = self.commit("merge", gap, self.b)
+        heads = [self.b, merge, self.a, self.commit("child", merge)]
+        expected = {
+            i: set(
+                git(self.repo, "rev-list", head, "--not", self.root).stdout.splitlines()
+            ).intersection(heads)
+            for i, head in enumerate(heads)
+        }
+        with patch.object(rank, "git", wraps=git) as calls:
+            self.assertEqual(rank.head_ancestors(self.repo, self.root, heads), expected)
+            self.assertEqual(calls.call_count, 1)
+        rows = [dict(pair=pair) for pair in ([0, 3], [1, 2], [0, 2])]
+        actual = rank.screen(self.repo, self.root, heads, rows, 1)
+        self.assertEqual(actual["stacked"], [[0, 3], [1, 2]])
+        self.assertEqual(actual["candidates"], rows[-1:])
+        with patch.object(rank, "branch_history", return_value=None):
+            self.assertEqual(rank.screen(self.repo, self.root, heads, rows, 1), actual)

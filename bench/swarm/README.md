@@ -194,6 +194,19 @@ agreed with pairwise Git. Passing branch names, seven warm runs per arm
 gave medians of 1.646 and 0.313 seconds. All CLI comparisons matched.
 Load and history shape affect timings. No verification throughput was measured.
 
+### Screening stacked heads
+
+Add `--screen` to the CLI benchmark above and use a baseline with screening
+support (1d4c1a9 for this trial). Every head in this first-parent sample
+descends from the preceding head. Both commands must therefore classify
+all 496 pairs as stacked and produce byte-identical reports. This exercises
+ancestry filtering without executing merge controls.
+
+On a shared M5 Max with 32 historical heads, cold time went from 1.988 to
+1.265 seconds. Median warm time went from 0.908 to 0.442 seconds and median
+rolling time from 1.710 to 1.201 seconds. Independent branches still require
+merge controls, and small budgets may only visit a few heads.
+
 ## Audit whether a group hides a smaller failure
 
 Run `python3 subsets.py` here with Rust and .NET 10 installed. It checks two
