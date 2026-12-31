@@ -55,6 +55,9 @@ It runs the command twice and notes each file read, each folder listed
 (`names`), and what was asked of Git (`tools`). Treat it as a draft and read it:
 the system's log can lose a line. It cannot see variables the command reads.
 
+Run it in a clean checkout: folders that Git ignores and the command makes, such
+as `bin`, are then left out as its own work and listed under `skip`.
+
 **Holding a check to them.** With `enforce = true`, macOS refuses the command
 every other file of the repository, Git's index and history unless `tools` names
 them, and the network beyond this computer. A forgotten input is then refused

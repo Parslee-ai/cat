@@ -901,3 +901,40 @@ fn a_stale_entry_gives_the_true_result_and_saves_nothing() {
         "the network stays refused: {text}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn what_a_build_leaves_behind_is_not_an_input() {
+    let repo = Repo::on_main();
+    fs::write(repo.at("a/.gitignore"), "made/\n").unwrap();
+    git_in(&repo, "a", &["add", ".gitignore"]);
+    let script = "mkdir -p made && cp src/x made/x && cat made/x";
+    let output = repo
+        .tool("a")
+        .args(["inputs", "--toml", "build", "--", "sh", "-c", script])
+        .output()
+        .unwrap();
+    let entry = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(
+        entry.contains("\"made\"") && !entry.contains("made/x\","),
+        "{entry}"
+    );
+    fs::write(repo.at("a/cat.toml"), &entry).unwrap();
+    let check = || {
+        let output = repo.tool("a").arg("check").output().unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    let first = check();
+    assert!(
+        first.contains("ran 1") && !first.contains("Renew"),
+        "{first}"
+    );
+    assert!(check().contains("reused 1"));
+    fs::write(repo.at("a/src/x"), "changed").unwrap();
+    assert!(check().contains("ran 1"));
+    // A tracked file in a folder of that name is no leftover.
+    fs::write(repo.at("a/made/kept"), "kept").unwrap();
+    git_in(&repo, "a", &["add", "-f", "made/kept"]);
+    fs::write(repo.at("a/src/x"), "again").unwrap();
+    assert!(check().contains("Renew"));
+}

@@ -47,6 +47,37 @@ pub fn offline(script: &str) -> Command {
     command
 }
 
+/// Whether Git tracks a file in any folder of this name. Such a folder is not
+/// only what a build left behind.
+fn holds_tracked(top: &Path, name: &str) -> io::Result<bool> {
+    let output = Command::new("git")
+        .args(["ls-files", "-z", "--"])
+        .arg(format!(":(top,glob)**/{name}/**"))
+        .current_dir(top)
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("Git cannot say which files it tracks"));
+    }
+    Ok(!output.stdout.is_empty())
+}
+
+/// Folders Git ignores that exist now, each ending with a slash.
+fn ignored(top: &Path) -> io::Result<BTreeSet<String>> {
+    let output = Command::new("git")
+        .args(["ls-files", "-z", "--others", "--ignored"])
+        .args(["--exclude-standard", "--directory"])
+        .current_dir(top)
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("Git cannot say which files it ignores"));
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let folders = text
+        .split_terminator('\0')
+        .filter(|path| path.ends_with('/'));
+    Ok(folders.map(String::from).collect())
+}
+
 /// What no answer about commits and edits covers: files Git does not track,
 /// ignored ones too, and the contents of submodules.
 fn unsettled(top: &Path) -> io::Result<Vec<String>> {
@@ -107,6 +138,17 @@ pub fn enforced(run: &Run) -> io::Result<Command> {
             Some(_) => format!("(regex #\"{}\")", pattern(&here, path)?),
         };
         rules += &format!("(allow file-read-data {rule})");
+    }
+    // What builds leave behind is read by the next step of the same command.
+    let top_text = top.to_string_lossy();
+    for name in run.skip.iter().filter(|name| *name != SKIP) {
+        if !holds_tracked(&top, name)? {
+            rules += &format!(
+                "(allow file-read-data (regex #\"^{}/(.*/)?{}/\"))",
+                literal(&top_text),
+                literal(name)
+            );
+        }
     }
     // Git's own files hold more than a list can name, so each kind stays
     // refused until the caller names an answer from Git that it can give.
@@ -228,6 +270,8 @@ struct Seen {
     folders: BTreeSet<String>,
     /// Git's own files, from `.git`.
     git: BTreeSet<String>,
+    /// Names of the folders the command made for itself, `bin` for example.
+    skip: Vec<String>,
 }
 
 impl Seen {
@@ -238,7 +282,10 @@ impl Seen {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !entry.file_type()?.is_dir() || name == SKIP || name == ".git" {
+            if !entry.file_type()?.is_dir()
+                || self.skip.iter().any(|skip| *skip == name)
+                || name == ".git"
+            {
                 continue;
             }
             let path = format!("{folder}/{name}");
@@ -304,7 +351,7 @@ impl Seen {
             } else {
                 folder.clone()
             };
-            shorten(top, &place, &mut left, &mut inputs)?;
+            shorten(top, &place, &self.skip, &mut left, &mut inputs)?;
             names.push(place);
         }
         // Git or a search can choose files without listing a folder here.
@@ -315,7 +362,8 @@ impl Seen {
                 .map(|file| file.split('/').take(depth).collect::<Vec<_>>().join("/"))
                 .collect();
             for folder in folders {
-                shorten(top, &format!("{folder}/**"), &mut left, &mut inputs)?;
+                let place = format!("{folder}/**");
+                shorten(top, &place, &self.skip, &mut left, &mut inputs)?;
             }
         }
         inputs.extend(left);
@@ -330,8 +378,9 @@ impl Seen {
         let mut out = format!("[check.{name}]\nrun = {}\n", toml::Value::from(run));
         out += &format!("in = {}\n", list(inputs.into_iter().collect()));
         if !names.is_empty() {
-            out += &format!("names = {}\nskip = [\"{SKIP}\"]\n", list(names));
+            out += &format!("names = {}\n", list(names));
         }
+        out += &format!("skip = {}\n", list(self.skip.clone()));
         let tools = self.asked();
         if !tools.is_empty() {
             out += &format!("tools = {}\n", list(tools));
@@ -344,6 +393,7 @@ impl Seen {
 fn shorten(
     top: &Path,
     place: &str,
+    skip: &[String],
     left: &mut BTreeSet<String>,
     inputs: &mut BTreeSet<String>,
 ) -> io::Result<()> {
@@ -366,7 +416,7 @@ fn shorten(
     for (kind, files) in kinds.into_iter().filter(|(_, files)| files.len() > 4) {
         let pattern = format!("{place}/*.{kind}");
         let mut all = BTreeMap::new();
-        crate::fingerprint::add_pattern(top, &pattern, &[SKIP.to_string()], &mut all)?;
+        crate::fingerprint::add_pattern(top, &pattern, skip, &mut all)?;
         if files.len() * 2 > all.len() {
             for file in &files {
                 left.remove(file);
@@ -384,6 +434,7 @@ fn watch_in(
     command: &[String],
 ) -> io::Result<(ExitCode, Seen)> {
     let seen = folder.join("seen");
+    let before = ignored(top)?;
     let filter = |path: &Path| {
         let path = path.to_string_lossy().replace('\\', "\\\\");
         format!("eventMessage CONTAINS \"{}\"", path.replace('"', "\\\""))
@@ -439,12 +490,23 @@ fn watch_in(
             files.insert(source(top, path).unwrap_or_else(|| path.to_string()));
         }
     }
+    let mut skip = vec![SKIP.to_string()];
+    for made in ignored(top)?.difference(&before) {
+        let made = made.trim_end_matches('/');
+        let name = made.rsplit('/').next().unwrap_or(made).to_string();
+        if !skip.contains(&name) && !holds_tracked(top, &name)? {
+            skip.push(name);
+        }
+    }
     let own = |path: &String| path.starts_with(".git/") || path.trim_matches('"') == ".git";
     let git = files.iter().filter(|path| own(path)).cloned().collect();
     let (folders, files) = files
         .into_iter()
         .filter(|path| !own(path))
-        .filter(|path| !path.split('/').any(|name| name == SKIP))
+        .filter(|path| {
+            let mut above = path.split('/');
+            !above.any(|name| skip.iter().any(|skip| skip == name))
+        })
         .partition(|path| top.join(path).is_dir());
     let code = ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1));
     Ok((
@@ -453,6 +515,7 @@ fn watch_in(
             files,
             folders,
             git,
+            skip,
         },
     ))
 }
