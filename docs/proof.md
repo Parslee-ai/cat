@@ -263,13 +263,21 @@ in rounds that took turns going first, with the compiler server on:
 | Edited in each copy | `dotnet test --filter` | with `cat-tool slice` |
 | --- | --- | --- |
 | A test file | 289, 203, 174, 185 s | 29, 28, 24, 26 s |
-| The application | 249, 161, 156 s | 224, 178, 223 s |
+| The application, adding a class | 261, 184, 210 s | 94, 99, 107 s |
+| The application, adding only a comment | 249, 161, 156 s | 224, 178, 223 s |
 
 So three agents editing tests got their answers 7 to 10 times sooner, and three
-editing the application gained nothing. Every run passed, and both commands ran
-the same number of tests each time. A first round of each kind, with full
-builds, is left out. The load was 36 to 155. Every edit was an added comment, and
-scripts stood in for the agents.
+adding something to the application about twice as soon. A comment there gained
+nothing, most likely because `dotnet` already skips compiling the tests when
+nothing they can see has changed. Every run passed, and both commands ran the same
+number of tests each time. A first round of each kind, with full builds, is left
+out. The load was 27 to 155. The edits to tests were added comments, and scripts
+stood in for the agents.
+
+What remains is compiling the application itself: about 60 to 95 s and 270 to
+510 s of processor time, alone on the same Mac. Turning its analyzers off saved a third of the
+processor time, but only 14 s of 77. CAT does not do that, since those are checks
+the project relies on.
 
 **The same answer.** 24 test files picked at random gave the same test names and
 outcomes as the whole project, 1,142 tests in all. One of them matched no tests.
