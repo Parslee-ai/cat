@@ -386,13 +386,14 @@ fn targets(plan: &Plan) -> String {
          \x20 <Target Name=\"CatSlice\" BeforeTargets=\"BeforeBuild\" \
          Condition=\"'$(MSBuildProjectFullPath)' == '{project}'\">\n    <ItemGroup>\n"
     );
-    for path in plan.left_out.keys() {
-        let path = path.strip_prefix(&plan.folder).unwrap_or(path);
-        text += &format!(
-            "      <Compile Remove=\"{}\" />\n",
-            escape(&path.to_string_lossy())
-        );
-    }
+    // One list: MSBuild goes through every file again for each `Remove`.
+    let left_out: Vec<String> = plan
+        .left_out
+        .keys()
+        .map(|path| path.strip_prefix(&plan.folder).unwrap_or(path))
+        .map(|path| escape(&path.to_string_lossy()))
+        .collect();
+    text += &format!("      <Compile Remove=\"{}\" />\n", left_out.join(";"));
     text + "    </ItemGroup>\n  </Target>\n</Project>\n"
 }
 
