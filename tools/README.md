@@ -174,3 +174,39 @@ and individual results by head index in `controls`. A `base-conflict` belongs
 to the individual branch and needs separate attention. A `clean` control
 only describes Git's merge result. Untested controls are absent. Recheck
 the selected pairs using the ordinary observer and an independent oracle.
+
+## Check staged work before submission
+
+A host can check two to eight participating worktrees from one trusted local
+repository. Each author stages the changes they intend to include. Run the
+observer in a separate process outside Git hooks, in proposed landing order.
+
+```sh
+python3 tools/staged.py --base origin/main \
+  --worktree /path/to/one --worktree /path/to/two \
+  -- /absolute/path/to/trusted-check
+```
+
+The host needs permission to read and execute all participating changes.
+Use only isolated environments and trusted code. The check sees the entire
+combined source tree and inherits the host environment. Never mix trust
+scopes. A checkout is file isolation only.
+
+Each input is the branch tip plus its staged changes. A participant with
+nothing staged contributes its committed tip. Unstaged edits and untracked
+files are excluded. Conflicted indexes, redirected Git directories or indexes,
+duplicate participant trees and unavailable inputs are inconclusive. Avoid
+submodules and custom checkout filters that require external inputs.
+
+The observer applies binary patches to a temporary repository. It changes
+neither the participants' indexes nor their refs. The result follows the
+batch protocol above. The `sources` array records each parent, whether the
+index supplied a patch, and the exact source tree in argument order.
+Temporary commit IDs identify cases within one invocation. Match participants
+by position and compare trees across runs. A change to the base, any tip or
+staged patch during observation withdraws the result on the final read.
+This cannot detect a transient change that reverted between reads. Check
+freshness again before acting, and run all ordinary gates on what lands.
+Exit codes are 0 for a current pass, 1 for interaction or merge conflict and
+2 for stale or inconclusive evidence. This tool never commits to the source
+repository, submits changes or sends notifications.
