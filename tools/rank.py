@@ -2,10 +2,13 @@
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack, contextmanager
 import itertools
 import json
+import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -75,14 +78,96 @@ def head_ancestors(repo, base, heads):
     return {i: reached.get(head, set()) for i, head in enumerate(heads)}
 
 
+class BatchUnavailable(Exception):
+    """The installed Git could not provide a complete merge-tree stream."""
+
+
+def read_control(stream):
+    # --stdin --no-messages --name-only emits status, tree and optional paths.
+    # Paths may contain newlines, but not NUL. A second NUL ends the record.
+    record = bytearray()
+    while not record.endswith(b"\0\0"):
+        if not select.select([stream], [], [], 5)[0]:
+            raise BatchUnavailable
+        chunk = os.read(stream.fileno(), 65536)
+        if not chunk:
+            raise BatchUnavailable
+        record.extend(chunk)
+    status, tree, *paths = record[:-2].split(b"\0")
+    if (
+        status not in (b"0", b"1")
+        or not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", tree)
+        or not all(paths)
+        or (status == b"1" and paths)
+    ):
+        raise BatchUnavailable
+    # The stream uses 1 for clean, opposite to the single command's exit code.
+    return status == b"1"
+
+
+@contextmanager
+def batch_controls(repo, base):
+    cmd = [
+        "git",
+        "-C",
+        repo,
+        "merge-tree",
+        "--write-tree",
+        "--stdin",
+        "--no-messages",
+        "--name-only",
+    ]
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+    ) as proc:
+
+        def clean(head):
+            try:
+                # Unbuffered so a closed pipe cannot fail again during teardown.
+                request = f"{base} {head}\n".encode()
+                if proc.stdin.write(request) != len(request):
+                    raise BatchUnavailable
+                return read_control(proc.stdout)
+            except (OSError, ValueError) as exc:
+                raise BatchUnavailable from exc
+
+        try:
+            yield clean
+            try:
+                extra, _ = proc.communicate(timeout=5)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise BatchUnavailable from exc
+            if proc.returncode or extra:
+                raise BatchUnavailable
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def screen(source, base, heads, rows, limit, distinct_trees=False):
     """Check only enough candidates to fill the budget. Keep control failures visible."""
+    try:
+        return _screen(
+            source, base, heads, rows, limit, distinct_trees, not distinct_trees
+        )
+    except BatchUnavailable:
+        # Discard every streamed decision, including any used to skip a pair.
+        print("rank: retrying merge controls individually", file=sys.stderr)
+        return _screen(source, base, heads, rows, limit, distinct_trees, False)
+
+
+def _screen(source, base, heads, rows, limit, distinct_trees, batch):
     decisions = {}
     selected = []
     stacked = []
     repeats = []
     merged = {}
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+        check = None
         repo = Path(folder) / "scratch"
         borrow_objects(repo, Path(source).resolve())
         ancestors = head_ancestors(repo, base, heads)
@@ -131,6 +216,10 @@ def screen(source, base, heads, rows, limit, distinct_trees=False):
                     if distinct_trees:
                         merged[x] = combine(repo, base, heads[x])
                         clean = merged[x] is not None
+                    elif batch:
+                        if check is None:
+                            check = stack.enter_context(batch_controls(repo, base))
+                        clean = check(heads[x])
                     else:
                         result = git(
                             repo,
