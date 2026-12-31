@@ -331,3 +331,45 @@ Check the returned previous digest against the original receipt. Review
 every changed answer. Preserve old behavior checks on the base and run
 the agreed expectations on the candidate. Never silently rewrite tests,
 hold a submission to improve lead time or waive an integration gate.
+
+### Measure receipt before submission
+
+A successful send does not establish that an author saw the warning.
+A Python host with `tools` on its import path can use the following
+functions. Keep a separate log for each dispatch.
+
+```python
+from delivery import notices, audit
+
+binding = ("run-42", ["feature", "tests"], plan, base)
+messages = notices(*binding)
+# After recording actual host events for this dispatch
+outcomes = audit(*binding, records)
+```
+
+Give each dispatch a fresh task ID, even on retry. Supply distinct
+opaque participant IDs in assignment order. For each token in
+`messages`, send only that token and its associated message to the
+participant at `recipient`. The peer number and selection positions
+are zero-based. Each message covers one affected partner and gives
+only the recipient's own positions. Keep tokens private. They identify
+the dispatch and plan but confer no authority.
+
+Use one trusted host monotonic clock and append records in observation
+order. Each row is `[host_ns, event, actor_index, token]`. Record
+`send` on dispatch and `ack` only when the authenticated recipient
+explicitly returns the token after reading the notice. Record
+`submit` with null token for every submission. Retain the earliest
+receipt and submission. Log submissions at their source on the same
+clock. Late discovery of an earlier submission can invalidate a result.
+Do not compare clocks across machines or infer reading from transport
+success. An incomplete event stream cannot support a timing claim.
+
+Recheck the current dispatch binding on receipt and at review. A changed
+assignment, roster or base invalidates old notices. Keep the original
+record for analysis. Start a fresh dispatch when work changes. Missing
+submissions yield `incomplete`, missing acknowledgments `unconfirmed`.
+A tie is late. For a two-sided warning, both directed results must be
+`early` to credit both participants. Count the interaction once. Validate
+the underlying failure separately. This helper does no messaging and
+cannot authenticate an author or approve a change.
