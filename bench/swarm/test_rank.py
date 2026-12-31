@@ -56,3 +56,41 @@ class RankTests(unittest.TestCase):
                 candidate = result["candidates"][0]
                 self.assertEqual(candidate["paths"], 0)
                 self.assertEqual(candidate["pair"], [1, 2])
+
+    def test_screen_refills_budget_after_stack_and_bad_control(self):
+        from replay import git, snapshot
+        from rank import screen
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fixture(root, "rust")
+
+            def advance(ref, name, content):
+                git(root, "checkout", "--detach", ref)
+                (root / name).write_text(content)
+                git(
+                    root,
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qam",
+                    "advance",
+                )
+                return snapshot(root, "HEAD")
+
+            base = advance("base", "other.rs", "pub fn main_only(){}")
+            child = advance("api.rs", "api.rs", "pub fn price(x: u32){}")
+            heads = [
+                snapshot(root, ref) for ref in ("api.rs", "caller.rs", "other.rs")
+            ] + [child]
+            rows = [dict(pair=x) for x in [[0, 3], [2, 0], [1, 2], [0, 1], [1, 3]]]
+            result = screen(root, base, heads, rows, 1)
+            self.assertEqual(result["stacked"], [[0, 3]])
+            self.assertEqual(
+                result["controls"], {2: "base-conflict", 0: "clean", 1: "clean"}
+            )
+            self.assertEqual(result["candidates"], [rows[3]])
