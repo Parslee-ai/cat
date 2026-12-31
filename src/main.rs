@@ -357,18 +357,15 @@ fn execute(run: &Run) -> ExitCode {
         .iter()
         .any(|event| event.key == key && event.status == "fail");
     let random = record::fails_at_random(&events).contains(run.check.as_str());
-    let mixed = stored
+    let contradicted = stored
         .as_ref()
-        .is_some_and(|record| random || is_mixed(record, failed_before));
+        .is_some_and(|record| is_mixed(record, failed_before));
+    let mixed = contradicted || (random && stored.is_some());
     event.reason = match &stored {
-        Some(_) if random => {
-            "the same inputs have both passed and failed, so it always runs until it has \
-                              passed often enough"
-                .into()
-        }
-        Some(_) if mixed => {
+        Some(_) if contradicted => {
             "these inputs have both passed and failed, so they are never reused".into()
         }
+        Some(_) if mixed => "it has failed at random, so it runs until it has passed more".into(),
         Some(record) if run.shadow => format!("shadow: {} would be reused", describe(record)),
         Some(record) => match reuse(&store, &root, record, &mut event) {
             Ok(()) => {
