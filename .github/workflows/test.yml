@@ -21,6 +21,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - name: Check ranking and cross-worktree index reuse
         run: python3 -m unittest discover -s bench/swarm -p 'test_rank*.py'
+      - name: Check interactions hidden by larger groups
+        run: python3 -m unittest discover -s bench/swarm -p 'test_replay.py'
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo install --locked --path . --root "$RUNNER_TEMP/cat"

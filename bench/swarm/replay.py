@@ -265,7 +265,15 @@ def batch(
 
 
 def replay(
-    source, base, heads, command, jobs=2, timeout=120, share=True, objects=False
+    source,
+    base,
+    heads,
+    command,
+    jobs=2,
+    timeout=120,
+    share=True,
+    objects=False,
+    all_subsets=False,
 ):
     start = time.monotonic()
     cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -295,24 +303,39 @@ def replay(
                     return ix
                 return claims[oid]
 
-            for a, b in itertools.combinations(heads, 2):
-                if git(repo, "merge-base", "--all", a, b).stdout.splitlines() != [base]:
-                    raise ValueError("heads must fork from the specified common base")
-                case = dict(heads=[a, b])
-                cases.append(case)
-                result = combine(repo, a, b)
-                if result is None:
-                    case["result"] = "merge-conflict"
-                    continue
-                commit, tree = result
-                case.update(
-                    tree=tree, checks=[request(x) for x in (base, a, b, commit)]
-                )
+            # Bound exponential work. Every subset uses the caller's order.
+            if all_subsets and len(heads) > 4:
+                raise ValueError("subset audits support at most four heads")
+            merged = {}
+            for size in range(2, (len(heads) if all_subsets else 2) + 1):
+                for group in itertools.combinations(heads, size):
+                    if size == 2:
+                        a, b = group
+                        if git(
+                            repo, "merge-base", "--all", a, b
+                        ).stdout.splitlines() != [base]:
+                            raise ValueError(
+                                "heads must fork from the specified common base"
+                            )
+                        result = combine(repo, a, b)
+                    else:
+                        prefix = merged[group[:-1]]
+                        result = combine(repo, prefix[0], group[-1]) if prefix else None
+                    merged[group] = result
+                    case = dict(heads=list(group))
+                    cases.append(case)
+                    if result is None:
+                        case["result"] = "merge-conflict"
+                        continue
+                    commit, tree = result
+                    case.update(
+                        tree=tree, checks=[request(x) for x in (base, *group, commit)]
+                    )
             for case in cases:
                 if "checks" not in case:
                     continue
                 results = [runs[ix].result() for ix in case["checks"]]
-                if any(r["verdict"] != "pass" for r in results[:3]):
+                if any(r["verdict"] != "pass" for r in results[:-1]):
                     case["result"] = "inconclusive-controls"
                     continue
                 last = results[-1]
@@ -356,16 +379,26 @@ if __name__ == "__main__":
         action="store_true",
         help="check all heads in order against the supplied landing base",
     )
+    parser.add_argument(
+        "--all-subsets",
+        action="store_true",
+        help="check every ordered subset of two to four siblings in input order",
+    )
     parser.add_argument("--independent", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if args.batch and args.independent:
-        parser.error("--independent applies only to pairwise replay")
+    if args.batch and (args.independent or args.all_subsets):
+        parser.error("--batch cannot be combined with --independent or --all-subsets")
     common = (args.repo, args.base, args.head, command, args.jobs, args.timeout)
     report = (
         batch(*common, objects=args.objects)
         if args.batch
-        else replay(*common, share=not args.independent, objects=args.objects)
+        else replay(
+            *common,
+            share=not args.independent,
+            objects=args.objects,
+            all_subsets=args.all_subsets,
+        )
     )
     print(json.dumps(report))
