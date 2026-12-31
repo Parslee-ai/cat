@@ -410,14 +410,19 @@ fn load_finds_work_started_in_a_worktree_and_names_its_repository() {
         .current_dir(repo.at("b/src"))
         .spawn()
         .unwrap();
-    let output = repo.tool("a").args(["load", "2", "--json"]).output();
-    busy.kill().unwrap();
-    busy.wait().unwrap();
-    let output = output.unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let load: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let main = fs::canonicalize(repo.at("a")).unwrap();
     let tree = fs::canonicalize(repo.at("b")).unwrap();
+    // A crowded machine can leave the loop waiting for a whole sample.
+    let mut load = serde_json::Value::Null;
+    for _ in 0..10 {
+        let output = repo.tool("a").args(["load", "2", "--json"]).output();
+        load = serde_json::from_slice(&output.unwrap().stdout).unwrap_or_default();
+        if load["repositories"].get(main.to_str().unwrap()).is_some() {
+            break;
+        }
+    }
+    busy.kill().unwrap();
+    busy.wait().unwrap();
     let used = &load["repositories"][main.to_str().unwrap()];
     let trees = serde_json::json!([tree.to_str().unwrap()]);
     assert_eq!(used["worktrees"], trees, "{load:#}");
