@@ -39,10 +39,45 @@ def rank(changes):
     return sorted(rows, key=lambda r: -r["score"])
 
 
+def branch_history(repo, base, heads, limit=4096):
+    """Return a complete child-first walk outside base, or request pairwise fallback."""
+    result = git(
+        repo,
+        "rev-list",
+        "--parents",
+        "--topo-order",
+        f"--max-count={limit + 1}",
+        *heads,
+        "--not",
+        base,
+        check=False,
+    )
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) > limit:
+        return None
+    return lines
+
+
+def head_ancestors(repo, base, heads):
+    # Screen in the scratch repository. Its visible ancestry can differ from
+    # the source (e.g. shallow boundaries and local replacement refs).
+    lines = branch_history(repo, base, heads)
+    if lines is None:
+        return {}
+    wanted = set(heads)
+    reached = {}
+    for line in reversed(lines):
+        node, *parents = line.split()
+        matches = {node} if node in wanted else set()
+        for parent in parents:
+            matches.update(reached.get(parent, ()))
+        reached[node] = matches
+    return {i: reached.get(head, set()) for i, head in enumerate(heads)}
+
+
 def screen(source, base, heads, rows, limit, distinct_trees=False):
     """Check only enough candidates to fill the budget. Keep control failures visible."""
     decisions = {}
-    ancestors = {}
     selected = []
     stacked = []
     repeats = []
@@ -50,6 +85,7 @@ def screen(source, base, heads, rows, limit, distinct_trees=False):
     with tempfile.TemporaryDirectory() as folder:
         repo = Path(folder) / "scratch"
         borrow_objects(repo, Path(source).resolve())
+        ancestors = head_ancestors(repo, base, heads)
         if distinct_trees:
             baseline = git(repo, "rev-parse", base + "^{tree}").stdout.strip()
 
@@ -152,18 +188,9 @@ def snapshots(repo, refs):
 
 def fork_pairs(repo, base, heads, limit=4096):
     """Identify single entry points into base history in one bounded walk."""
-    lines = git(
-        repo,
-        "rev-list",
-        "--parents",
-        "--topo-order",
-        f"--max-count={limit + 1}",
-        *heads,
-        "--not",
-        base,
-    ).stdout.splitlines()
+    lines = branch_history(repo, base, heads, limit)
     forks = {}
-    if len(lines) <= limit:
+    if lines is not None:
         # Parents precede children in reverse topological order. In a complete
         # walk, a parent outside the walk is reachable from base. If every
         # path enters base history at the same commit, it is the unique best

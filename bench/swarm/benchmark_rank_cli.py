@@ -18,6 +18,9 @@ def main():
     parser.add_argument("repo", type=Path)
     parser.add_argument("tip")
     parser.add_argument("baseline", type=Path, help="trusted CAT checkout")
+    parser.add_argument(
+        "--screen", action="store_true", help="also verify stacked pairs"
+    )
     args = parser.parse_args()
     tip = snapshot(args.repo, args.tip)
     ids = git(args.repo, "rev-list", "--first-parent", "-65", tip).stdout.splitlines()
@@ -30,6 +33,8 @@ def main():
 
         def compare(label, base, heads, reverse=False):
             options = ["rust", "--repo", args.repo, "--base", base, "--top", "496"]
+            if args.screen:
+                options.append("--screen")
             for head in heads:
                 options.extend(["--head", head])
             outputs = {}
@@ -52,7 +57,7 @@ def main():
                 outputs[0] != outputs[1]
                 or report["base"] != base
                 or report["heads"] != heads
-                or len(report["candidates"]) != 496
+                or len(report["stacked" if args.screen else "candidates"]) != 496
             ):
                 raise RuntimeError("CLI output mismatch")
             print(
