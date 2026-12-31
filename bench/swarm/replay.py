@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import itertools
 import json
+import os
 from pathlib import Path
 import resource
 import subprocess
@@ -27,14 +28,20 @@ def snapshot(repo, ref):
     ).stdout.strip()
 
 
-def check_tree(repo, oid, command, timeout):
+def check_tree(repo, oid, command, timeout, objects):
     start = time.monotonic()
     with tempfile.TemporaryDirectory(dir=repo.parent) as scratch:
         # Only run trusted inputs. Keep each check's index, files and outputs private.
-        git(repo, "worktree", "add", "--quiet", "--detach", scratch, oid)
+        env = os.environ.copy()
+        for key in ("CAT_REPLAY_GIT_DIR", "CAT_REPLAY_COMMIT"):
+            env.pop(key, None)
+        if objects:
+            env.update(CAT_REPLAY_GIT_DIR=str(repo), CAT_REPLAY_COMMIT=oid)
+        else:
+            git(repo, "worktree", "add", "--quiet", "--detach", scratch, oid)
         try:
             result = subprocess.run(
-                command, cwd=scratch, capture_output=True, timeout=timeout
+                command, cwd=scratch, env=env, capture_output=True, timeout=timeout
             )
             code = result.returncode
             # A caller-controlled oracle emits one stable failure ID on stdout.
@@ -54,13 +61,16 @@ def check_tree(repo, oid, command, timeout):
         except subprocess.TimeoutExpired:
             code, verdict = None, "timeout"
         finally:
-            git(repo, "worktree", "remove", "--force", scratch)
+            if not objects:
+                git(repo, "worktree", "remove", "--force", scratch)
     return dict(
         commit=oid, verdict=verdict, exit=code, seconds=time.monotonic() - start
     )
 
 
-def replay(source, base, heads, command, jobs=2, timeout=120, share=True):
+def replay(
+    source, base, heads, command, jobs=2, timeout=120, share=True, objects=False
+):
     start = time.monotonic()
     cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
     source = Path(source).resolve()
@@ -74,14 +84,14 @@ def replay(source, base, heads, command, jobs=2, timeout=120, share=True):
         repo = Path(root) / "scratch"
         # Historical PR tips may still exist locally after their refs disappear.
         # Read objects directly, write every synthetic tree only in scratch.
-        objects = git(
+        object_dir = git(
             source, "rev-parse", "--path-format=absolute", "--git-path", "objects"
         ).stdout.removesuffix("\n")
-        if "\n" in objects:
+        if "\n" in object_dir:
             raise ValueError("unsupported object path")
         fmt = git(source, "rev-parse", "--show-object-format").stdout.strip()
         git(root, "init", "--quiet", "--bare", "--object-format=" + fmt, str(repo))
-        (repo / "objects/info/alternates").write_text(objects + "\n")
+        (repo / "objects/info/alternates").write_text(object_dir + "\n")
         for head in heads:
             git(repo, "merge-base", "--is-ancestor", base, head)
         cases, runs, claims = [], [], {}
@@ -90,7 +100,9 @@ def replay(source, base, heads, command, jobs=2, timeout=120, share=True):
             def request(oid, fresh=False):
                 if fresh or not share or oid not in claims:
                     ix = len(runs)
-                    runs.append(pool.submit(check_tree, repo, oid, command, timeout))
+                    runs.append(
+                        pool.submit(check_tree, repo, oid, command, timeout, objects)
+                    )
                     if not fresh:
                         claims[oid] = ix
                     return ix
@@ -150,6 +162,7 @@ def replay(source, base, heads, command, jobs=2, timeout=120, share=True):
             schema=1,
             base=base,
             shared=share,
+            objects=objects,
             cases=cases,
             runs=[f.result() for f in runs],
             elapsed=time.monotonic() - start,
@@ -163,6 +176,11 @@ if __name__ == "__main__":
     parser.add_argument("--head", action="append", required=True)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument(
+        "--objects",
+        action="store_true",
+        help="run a Git-aware oracle in an empty directory",
+    )
     parser.add_argument("--independent", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -177,6 +195,7 @@ if __name__ == "__main__":
                 args.jobs,
                 args.timeout,
                 not args.independent,
+                args.objects,
             )
         )
     )

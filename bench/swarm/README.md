@@ -62,3 +62,21 @@ This baseline isolates the cost of redundant controls in an exhaustive pair
 scan. A caller already caching controls may see no gain. It does not measure
 whole tasks, real agent waiting, prediction accuracy, higher-order interactions,
 or integration throughput. See the [pilot protocol](../../docs/swarm.md).
+
+## Source checks without checkout
+
+For a trusted oracle that explicitly reads committed Git blobs, pass
+`--objects`. This starts each check in an **empty** temporary directory.
+The oracle receives `CAT_REPLAY_GIT_DIR` (the scratch object database) and
+`CAT_REPLAY_COMMIT` (full object ID, including synthetic merges). For example:
+
+```sh
+git --git-dir="$CAT_REPLAY_GIT_DIR" cat-file blob "$CAT_REPLAY_COMMIT:src/lib.rs"
+```
+
+Check the command status and treat unexpected missing objects as unknown.
+Read only, and use the exact supplied ID. Never point a normal build or test
+command at this empty directory. Filters, submodules, generated files and
+working-tree transformations are absent. Compare the same oracle in full
+checkouts before relying on this optimization for a specific source check.
+The report records which mode ran.
