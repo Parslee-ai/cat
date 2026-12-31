@@ -1047,3 +1047,38 @@ fn queued_check_sees_a_later_edit() {
 fn queued_check_sees_another_worktrees_shadow_failure() {
     while_queued(true);
 }
+
+#[test]
+fn batches_use_the_root_even_when_called_from_a_subdirectory() {
+    let repo = Repo::new();
+    fs::write(
+        repo.at("a/cat.toml"),
+        "[check.price]\nrun='echo ran >> \"$LOG\"'\nin=['x']\n",
+    )
+    .unwrap();
+    fs::write(repo.at("a/x"), "one").unwrap();
+    let direct = |dir| {
+        repo.tool(dir)
+            .args([
+                "run",
+                "price",
+                "--in",
+                "x",
+                "--",
+                "sh",
+                "-c",
+                r#"echo ran >> "$LOG""#,
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(direct("a/src"));
+    let (ok, text) = check(&repo, "a/src", &[]);
+    assert!(ok && text.contains("pass  ran    price"), "{text}");
+    assert!(direct("a"));
+    let (ok, text) = check(&repo, "a/src", &[]);
+    assert!(ok && text.contains("pass  reused price"), "{text}");
+    assert_eq!(fs::read_to_string(repo.at("log")).unwrap(), "ran\nran\n");
+}

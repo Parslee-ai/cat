@@ -201,13 +201,17 @@ fn answer(root: &Path, (kind, word, skip): &Asked) -> io::Result<Parts> {
     Ok(parts)
 }
 
+fn identify(run: &Run, root: &Path) -> io::Result<Identified> {
+    let folder = git(&["rev-parse", "--show-prefix"]).unwrap_or_default();
+    identify_in(run, root, &Memo::new(), &folder)
+}
+
 /// `memo` holds answers already found for other checks. Without it, everything
 /// is read from the disk.
-fn identify(run: &Run, root: &Path, memo: &Memo) -> io::Result<Identified> {
+fn identify_in(run: &Run, root: &Path, memo: &Memo, folder: &str) -> io::Result<Identified> {
     let mut program = Parts::new();
     let words: Vec<&[u8]> = run.command.iter().map(|word| word.as_bytes()).collect();
     program.insert("command".into(), fingerprint::digest(&words));
-    let folder = git(&["rev-parse", "--show-prefix"]).unwrap_or_default();
     program.insert("folder".into(), fingerprint::digest(&[folder.as_bytes()]));
     program.insert(
         "platform".into(),
@@ -327,7 +331,7 @@ fn execute(run: &Run) -> ExitCode {
     };
     let mut event = blank(run, worktree());
     let known = handoff.as_deref().and_then(check::identity);
-    let found = match known.map_or_else(|| identify(run, &root, &Memo::new()), Ok) {
+    let found = match known.map_or_else(|| identify(run, &root), Ok) {
         Ok(identity) => identity,
         Err(e) => {
             say!(
@@ -355,7 +359,7 @@ fn execute(run: &Run) -> ExitCode {
     // A batch handoff or a wait on another worktree can leave us holding
     // the lock for stale inputs. Never attribute the run to that key.
     if handoff.is_some() || stored.is_some() {
-        match identify(run, &root, &Memo::new()) {
+        match identify(run, &root) {
             Ok(current) if current.key == key => {}
             Ok(_) => return run_unsaved(run, &io::Error::other("inputs changed before execution")),
             Err(e) => return run_unsaved(run, &e),
@@ -463,26 +467,21 @@ fn reuse(store: &Store, root: &Path, record: &Record, event: &mut Event) -> io::
     Ok(())
 }
 
+/// The batch has already moved to the worktree root, so its Git prefix is empty.
 /// Answers a check without starting a process for it, when an earlier pass can.
 /// `None` leaves everything to `execute`, which decides again.
-fn answered(
-    run: &Run,
-    store: &Store,
-    (root, worktree): (&Path, &str),
-    key: &str,
-    position: u64,
-) -> Option<Event> {
+fn answered(run: &Run, store: &Store, root: &Path, key: &str, position: u64) -> Option<Event> {
     if run.shadow {
         return None;
     }
-    let mut event = blank(run, worktree.into());
+    let mut event = blank(run, root.to_string_lossy().into_owned());
     event.key = key.into();
     let asked = Instant::now();
     let _lock = store.lock(key).ok()?;
     event.waited_ms = asked.elapsed().as_millis() as u64;
     let record = store.get(key)?;
     if record.validity == Validity::Invalid
-        || identify(run, root, &Memo::new()).ok()?.key != key
+        || identify_in(run, root, &Memo::new(), "").ok()?.key != key
         || store.ran_since(&run.check, position).ok()?
     {
         return None;
@@ -508,7 +507,7 @@ fn save(
     found: Identified,
     duration_ms: u64,
 ) -> io::Result<()> {
-    if identify(run, root, &Memo::new())?.key != found.key {
+    if identify(run, root)?.key != found.key {
         return Err(io::Error::other("an input changed while it ran"));
     }
     let undetected = if run.enforce {
