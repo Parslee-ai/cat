@@ -149,7 +149,8 @@ It saves time on one repository. In the last of three runs, over 22 merges in a 
 median wait for 105 checks fell from 91 s to 37 s, with 60% less processor time
 and no wrong answer in 1,641 reuses. The two runs before it had 4 wrong in 2,238,
 each of a check that fails at random. The last was clean partly because one of
-those checks was repaired and CAT was told about another.
+those checks was repaired and CAT was told about another. That other one was wrongly
+reused once more in a later test.
 
 On a second it does not. CAT was slower there than path rules people keep by
 hand for its Node tests, though it found a file that another hand-kept list had

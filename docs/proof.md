@@ -160,7 +160,7 @@ Written on 31 December 2026, before any of these merges was replayed.
 | Time | met: 59% less (medians), and faster on all 21 |
 | Processor time | met: 60% less |
 | No wrong reuse | met: none in 1,641 |
-| Seeded faults | not repeated; met in the first results above |
+| Seeded faults | met when repeated afterwards, but with one wrong reuse: see below |
 | Noise | not met as written: no repeat runs came first, and the one check known to be random was named and run 20 times, then reused on the last two merges |
 
 **On these merges A meets the three criteria this run measured.** Load was 8 to
@@ -175,13 +175,30 @@ Written on 31 December 2026, before any of these merges was replayed.
   time.
 - **Nothing really failed.** All 105 checks passed on all 22 merges, so this run
   shows that reuse agrees with real runs, not that CAT catches a broken change.
-  The evidence for that is still the 17 CI failures and the planted faults.
+  The evidence for that is the 17 CI failures and the planted faults.
 - **None in 1,641 is not never.** Were reuses independent, it would fit a true
   rate of up to about 1 in 550.
 - **It was started four times.** Three starts were stopped for mistakes in the
   setup, two of them over the wrong list of merges. One had finished the first of
   these 22, so that merge had been replayed before after all. No start showed a
   wrong reuse.
+
+**Planted faults, on this version.** After the run, 24 files of A chosen at
+random were edited, added, deleted or broken, and every check was run for real.
+CAT would have reused 2,196 passes. Eight of the 24 broke something, 17 checks in
+all, and CAT would have run all 17 again.
+
+**One of those 2,196 was wrong.** It was the merge-driver check again: it failed on
+inputs it had passed on seven times before, and the planted file was not among
+them. The failing run took 114 s instead of about 40. A further 27 runs, some at
+load 26, all passed, so the cause is still not known. CAT had to learn afresh
+here that this check is random. It did so from this failure, and ran it for real
+in every later case.
+
+**Upkeep.** Entries go stale as a repository changes. Four of 105 had to be
+renewed for this run, which took 73 seconds, and one of the four was stale again
+three hours later. CAT then runs the check instead of trusting it, so the cost is
+time, not a wrong answer.
 
 ## C#, 31 December 2026: a first look
 
