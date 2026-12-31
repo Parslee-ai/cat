@@ -210,3 +210,40 @@ freshness again before acting, and run all ordinary gates on what lands.
 Exit codes are 0 for a current pass, 1 for interaction or merge conflict and
 2 for stale or inconclusive evidence. This tool never commits to the source
 repository, submits changes or sends notifications.
+
+## Recheck a moving group
+
+By default the observer runs every check on each changed set of refs. For
+an advisory check that depends only on the contents of a Git tree and fixed
+external inputs, measure the opportunity for sharing first.
+
+```sh
+python3 tools/integrate.py --repo /path/to/project --base origin/main \
+  --head first --head second --watch 15 --control-policy audit \
+  --control-input /absolute/path/to/check -- /absolute/path/to/check
+```
+
+Repeat `--control-input` for every external file that determines the answer,
+including the check itself. The observer hashes those files before and after
+each round. Keep the runtime, environment, tool versions, permissions and
+trust scope fixed. Do not use this for checks that observe history, commit
+metadata, mutable services, temporary paths, time or undeclared inputs.
+Restart on any change outside the declared files.
+
+* `audit` runs everything and compares eligible controls with their previous
+  passes. A changed verdict, timeout or missing evidence disables sharing for
+  this invocation. Look for `controls.disagreements` and `controls.disabled`.
+* After a clean audit of a deterministic check, `reuse` can carry forward
+  passing base and individual checks from the immediately preceding round
+  when the base, participant commit, tree, command, mode and timeout match.
+  This never persists beyond the process. Reused cases have an empty `runs`
+  list and a `reused_round` pointing to the original observation.
+* The combination always runs. If it fails, conflicts or gives an uncertain
+  answer, all remembered controls run again before any interaction finding.
+  These cases record `audited_round`. A changed or unavailable external
+  input or stale snapshot clears prior passes. The observer rechecks changed
+  input files even if no refs move.
+
+The policies apply only to the committed-ref watcher. They never supply a
+required gate receipt. Compare later independent results and revert to
+`fresh` if the assumptions do not hold.
