@@ -235,6 +235,71 @@ three. Breaking the third fails a test, yet leaves B's key unchanged, so B would
 have reused an old pass. B's own check of the list misses it, since the file's
 name is put together while the test runs. CAT runs the suite again.
 
+## `cat-tool slice`, 31 December 2026
+
+One large C# test project of a private repository: 6,674 files, 68,000 distinct
+test names. Every run waited its turn in that repository's own queue, on a Mac
+other agents were using (load 38 to 143 on 18 cores), without a network.
+
+**Time after a one-line edit**, for one class of 5 tests that needs 7 of the
+files. The same edit went to two copies, and the two commands took turns going
+first.
+
+| Edited | `dotnet test --filter` | with `cat-tool slice` |
+| --- | --- | --- |
+| The test file | 126, 101, 121 s | 21, 21, 22 s |
+| The application | 98, 133, 149 s | 78, 106, 94 s |
+
+With the shared compiler server off, so that compiling is counted, one more edit
+of the test file took 671 s of processor time without CAT and 37 s with it.
+
+An edit to the application gains less because the application itself is still
+compiled whole.
+
+**The same answer.** 24 test files picked at random gave the same test names and
+outcomes as the whole project, 1,142 tests in all. One of them matched no tests.
+In 2 of the 24 CAT ended up running the ordinary command.
+
+**No test lost.** Of 240 filters picked from the 1,277 different ones agents had
+typed, 190 were narrowed, to a median of 10 files and at most 232. Between them they
+select 10,594 tests, and none lost the file declaring it. This compares names
+with a listing; it does not run them. The other 50 ran as typed.
+
+**Broken helpers.** A random method was made to throw in a file that a random test
+file relies on, 15 times. The slice failed 8 times. It passed 3 times, and so did
+the whole project. In the other 4 CAT ended up running the ordinary command; in 3
+of those the planted line did not compile. None passed wrongly.
+
+### What a reviewer broke
+
+Another agent was asked to make a slice pass wrongly, and did, ten ways. Four were
+files that act without being named: a module initializer spelled in full, one
+behind an alias, a query expression that used the project's own `Select`, and a
+search through the assembly's types. Six were edits made while a slice waited or
+built, among them one that kept the file's old date and one that added a file.
+All ten now fail as they should, which that agent confirmed on the final build.
+Tests that run real `dotnet` on Linux and macOS cover each kind. That reviewer also found no gain on a project of 17
+files, so a small project is compiled whole.
+
+### What went wrong on the way
+
+- The first timings were wrong and are not used. The shell had lowered the
+  priority of background jobs, so an unchanged run took 536 s instead of 44 to 70 s.
+- The first build for the large project was slower than no CAT at all. It listed
+  each file left out separately, which MSBuild took over five minutes to read.
+  The next one recompiled every referenced project each time.
+- One check of the filters read the new file list wrongly and reported no lost
+  tests while checking nothing. It now fails when files are removed on purpose.
+
+### What this does not show
+
+One project, one class timed, and three rounds of each edit. The timings, the 24 files
+and the filters come from builds made before the last fixes for the reviewer's
+findings, and the broken helpers from the build before the final one. An edit to
+a referenced project while it is being built can be missed, as it can with
+ordinary `dotnet test`. No agent has used it for
+its own work yet, and nobody has measured many agents using it at once.
+
 ## What went wrong on the way
 
 - An early version missed files *added* to a folder that a check lists. Its

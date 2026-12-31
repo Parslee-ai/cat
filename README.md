@@ -40,7 +40,8 @@ build error that a missing file could explain.
 It answers "did my edit work?", not "can this land?". A mistake in a test file it
 left out goes unseen, so keep the full run in your gate. One wrong pass is known
 to be possible: application code that searches every loaded assembly won't find
-the types that were left out.
+the types that were left out. If a file changes during the run, the slice is
+tried again.
 
 ## A repository's checks
 
@@ -174,6 +175,12 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 - Inputs and outputs must be inside the folder the command runs in.
 
 ## Does it work?
+
+For a few C# tests of one large project, yes: after an edit to a test, 21 s instead
+of about two minutes, and 37 s of processor time instead of 671. After an edit to
+the application itself the gain is small.
+
+For reusing a repository's checks, it depends on the repository.
 
 It saves time on one repository. In the last of three runs, over 22 merges in a row, the
 median wait for 105 checks fell from 91 s to 37 s, with 60% less processor time
