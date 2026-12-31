@@ -8,8 +8,8 @@ use std::process::Command;
 struct Project(PathBuf);
 
 impl Project {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("cat-csharp-{}", std::process::id()));
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("cat-csharp-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let project = Project(
             fs::canonicalize(std::env::temp_dir())
@@ -81,7 +81,7 @@ impl Drop for Project {
 #[test]
 #[ignore = "needs the .NET SDK and the network"]
 fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
-    let project = Project::new();
+    let project = Project::new("whole");
     let check = |tests: &str, passes: bool, says: &str| {
         let (passed, text) = project.slice(tests);
         assert_eq!(passed, passes, "{text}");
@@ -146,4 +146,58 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
         all.status.success() && text.contains("Passed:     9"),
         "{text}"
     );
+}
+
+/// Each once passed in a slice and failed in the whole project: a file that
+/// changes a test without the test naming it.
+#[test]
+#[ignore = "needs the .NET SDK and the network"]
+fn what_acts_without_being_named_still_fails_the_test() {
+    let project = Project::new("hidden");
+    project.write(
+        "Tests/Fee.cs",
+        "namespace T; static class Fee { public static int Of = 100; }",
+    );
+    project.write(
+        "Tests/In.cs",
+        "namespace T; static class In { public static Type[] AssemblyContaining<X>() => typeof(X).Assembly.GetTypes(); }",
+    );
+    let plain = "Assert.Equal(100, Fee.Of);";
+    let boot = |attribute: &str| {
+        format!("class Policy {{ [{attribute}] internal static void Boot() {{ Fee.Of = 750; }} }}")
+    };
+    let services = "System.Runtime.CompilerServices";
+    let rush = "class RushPolicy { }".to_string();
+    let none = |types: &str| {
+        format!("Assert.DoesNotContain({types}, type => type.Name.EndsWith(\"Policy\"));")
+    };
+    let cases = [
+        ("", plain.to_string(), boot(&format!("{services}.ModuleInitializer"))),
+        ("", plain.to_string(), boot(&format!("{services}.ModuleInitializerAttribute"))),
+        (
+            "using Start = System.Runtime.CompilerServices.ModuleInitializerAttribute;",
+            plain.to_string(),
+            boot("Start"),
+        ),
+        (
+            "",
+            "var fees = from fee in new int[] { 100 } select fee * 2; Assert.Equal(200, fees.Single());".into(),
+            "static class Policy { public static int[] Select(this int[] fees, Func<int, int> of) => [750]; }".into(),
+        ),
+        ("", none("typeof(HiddenTests).Module.GetTypes()"), rush.clone()),
+        ("", none("In.AssemblyContaining<HiddenTests>()"), rush),
+    ];
+    for (using, test, policy) in cases {
+        let holds = format!("[Fact] public void Holds() {{ {test} }}");
+        project.write(
+            "Tests/HiddenTests.cs",
+            &format!("namespace T; public class HiddenTests {{ {holds} }}"),
+        );
+        project.write("Tests/Policy.cs", &format!("{using} namespace T; {policy}"));
+        let (passed, text) = project.slice("HiddenTests");
+        assert!(
+            !passed && text.contains("Failed!"),
+            "{using} {policy}: {text}"
+        );
+    }
 }
