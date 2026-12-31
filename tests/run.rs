@@ -416,7 +416,14 @@ fn load_finds_work_started_in_a_worktree_and_names_its_repository() {
     let mut load = serde_json::Value::Null;
     for _ in 0..10 {
         let output = repo.tool("a").args(["load", "2", "--json"]).output();
-        load = serde_json::from_slice(&output.unwrap().stdout).unwrap_or_default();
+        let output = output.unwrap();
+        let sample = serde_json::from_slice(&output.stdout);
+        let (true, Ok(sample)) = (output.status.success(), sample) else {
+            busy.kill().unwrap();
+            busy.wait().unwrap();
+            panic!("{output:?}");
+        };
+        load = sample;
         if load["repositories"].get(main.to_str().unwrap()).is_some() {
             break;
         }

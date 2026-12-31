@@ -277,14 +277,36 @@ fn read_all(folder: &Path) -> io::Result<Files> {
     })
 }
 
+/// Every source file, and when it last changed.
+type Stamp = BTreeMap<PathBuf, (SystemTime, u64)>;
+
+fn stamp(folder: &Path) -> io::Result<Stamp> {
+    let mut paths = Vec::new();
+    sources(folder, &mut paths)?;
+    paths
+        .into_iter()
+        .map(|path| {
+            let file = fs::metadata(&path)?;
+            Ok((path, (file.modified()?, file.len())))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    filter: &'a str,
+    target: &'a Path,
+}
+
 struct Plan {
+    stamp: Stamp,
     project: PathBuf,
     folder: PathBuf,
     compiled: usize,
     left_out: BTreeMap<PathBuf, File>,
 }
 
-fn plan(command: &[String]) -> Result<Plan, String> {
+fn request(command: &[String]) -> Result<Request<'_>, String> {
     let words: Vec<&str> = command.iter().map(String::as_str).collect();
     let ["dotnet", "test", rest @ ..] = words.as_slice() else {
         return Err("only `dotnet test` can be narrowed so far".into());
@@ -325,9 +347,14 @@ fn plan(command: &[String]) -> Result<Plan, String> {
             }
         }
     }
-    let filter = Filter::parse(filter.ok_or("no --filter says which tests are wanted")?)
-        .ok_or("the --filter could not be read")?;
-    let project = project(target.unwrap_or(Path::new(".")))?;
+    Ok(Request {
+        filter: filter.ok_or("no --filter says which tests are wanted")?,
+        target: target.unwrap_or(Path::new(".")),
+    })
+}
+
+fn plan(filter: &str, project: PathBuf) -> Result<Plan, String> {
+    let filter = Filter::parse(filter).ok_or("the --filter could not be read")?;
     let folder = project
         .parent()
         .ok_or("the project has no folder")?
@@ -336,6 +363,7 @@ fn plan(command: &[String]) -> Result<Plan, String> {
     if text.contains("<TargetFrameworks>") {
         return Err("the project is built for several frameworks".into());
     }
+    let stamp = stamp(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut files = read_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let needed: BTreeSet<PathBuf> = needed(&files, &filter)?.into_iter().cloned().collect();
     if needed.len() * 2 > files.len() {
@@ -351,6 +379,7 @@ fn plan(command: &[String]) -> Result<Plan, String> {
         return Err("the project is small enough to compile whole".into());
     }
     Ok(Plan {
+        stamp,
         project,
         folder,
         compiled: needed.len(),
@@ -438,6 +467,17 @@ fn blames_slice(line: &str, plan: &Plan) -> bool {
         })
 }
 
+/// Whether the files as they are now would be split the same way. An edit made
+/// during the run could otherwise pass on a mixture that never existed.
+fn still_holds(plan: &Plan, filter: &str) -> bool {
+    if stamp(&plan.folder).is_ok_and(|now| now == plan.stamp) {
+        return true;
+    }
+    self::plan(filter, plan.project.clone()).is_ok_and(|now| {
+        now.compiled == plan.compiled && now.left_out.keys().eq(plan.left_out.keys())
+    })
+}
+
 fn ordinary(command: &[String]) -> Result<ExitCode, String> {
     let status = Command::new(&command[0])
         .args(&command[1..])
@@ -455,31 +495,39 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
         Some("--") if args.len() > 1 => &args[1..],
         _ => return Err("slice needs a command after --".into()),
     };
-    let plan = match plan(command) {
-        Ok(plan) => plan,
-        Err(why) => {
-            say!("cat-tool: running it as it is: {why}");
-            return ordinary(command);
-        }
+    let as_it_is = |why: &str| {
+        say!("cat-tool: running it as it is: {why}");
+        ordinary(command)
     };
-    let folder = plan.folder.join("obj/cat");
-    let prepared = fs::create_dir_all(&folder).and_then(|()| {
+    let (filter, project) =
+        match request(command).and_then(|request| Ok((request.filter, project(request.target)?))) {
+            Ok(found) => found,
+            Err(why) => return as_it_is(&why),
+        };
+    let folder = project.with_file_name("obj/cat");
+    // The files are read only once it's this run's turn.
+    let lock = fs::create_dir_all(&folder).and_then(|()| {
         let lock = fs::File::create(folder.join("lock"))?;
         lock.lock()?;
-        // Every project reads this file, and would be compiled again if it were
-        // newer than its output. MSBuild notices a changed list by itself.
-        let mut file = fs::File::create(folder.join("slice.targets"))?;
-        file.write_all(targets(&plan).as_bytes())?;
-        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))?;
         Ok(lock)
     });
-    let _lock = match prepared {
+    let _lock = match lock {
         Ok(lock) => lock,
-        Err(e) => {
-            say!("cat-tool: running it as it is: {}: {e}", folder.display());
-            return ordinary(command);
-        }
+        Err(e) => return as_it_is(&format!("{}: {e}", folder.display())),
     };
+    let plan = match plan(filter, project.clone()) {
+        Ok(plan) => plan,
+        Err(why) => return as_it_is(&why),
+    };
+    // Every project reads this file, and would be compiled again if it were
+    // newer than its output. MSBuild notices a changed list by itself.
+    let written = fs::File::create(folder.join("slice.targets")).and_then(|mut file| {
+        file.write_all(targets(&plan).as_bytes())?;
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+    });
+    if let Err(e) = written {
+        return as_it_is(&format!("{}: {e}", folder.display()));
+    }
     let total = plan.compiled + plan.left_out.len();
     say!(
         "cat-tool: compiling the {} of {total} files in this project that these tests need",
@@ -519,8 +567,10 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
         doubt = Some("it did not say that any test ran");
     }
     if let Some(why) = doubt.filter(|_| !ran) {
-        say!("cat-tool: running it as it is: {why}");
-        return ordinary(command);
+        return as_it_is(why);
+    }
+    if status.success() && !still_holds(&plan, filter) {
+        return as_it_is("files changed meanwhile, so the result above doesn't count");
     }
     say!(
         "cat-tool: the other {} files were not compiled, so this says nothing about them",
@@ -536,6 +586,7 @@ mod tests {
     #[test]
     fn only_an_error_naming_something_left_out_is_blamed_on_the_slice() {
         let plan = Plan {
+            stamp: Stamp::new(),
             project: PathBuf::new(),
             folder: PathBuf::new(),
             compiled: 1,
