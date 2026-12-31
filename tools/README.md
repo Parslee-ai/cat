@@ -92,3 +92,52 @@ This is a retrospective comparison. It cannot authenticate reports, verify
 oracle identity, reconstruct toolchain state, prove that a notice arrived on
 time or detect defects outside the check. Record changed and inconclusive
 counts alongside agreement rates. Keep independent required gates in place.
+
+## Join test requests before admission
+
+A trusted host can launch one advisory worker per immutable bundle, runtime,
+working directory, configuration and trust scope. Supply a dedicated folder
+with the executable and its dependencies. Use Rust libtest or a VSTest
+assembly. The artifact path is relative to that folder.
+
+```sh
+python3 tools/admit.py rust /tmp/my-bundle test-binary --jobs 2
+python3 tools/admit.py csharp /tmp/my-release Tests.dll --jobs 2 --limit 4
+```
+
+Keep stdin open and continuously read stdout. Both carry one JSON object per
+line. The host must verify that the bundle corresponds to each caller's
+requested build. Use the digest from the initial `ready` message only after
+that verification. Submit an exact non-parameterized test name for each
+unique request ID. For example, replace BUNDLE with the digest.
+
+```json
+{"id":"one","bundle":"BUNDLE","test":"tests::price"}
+{"id":"two","bundle":"BUNDLE","test":"tests::price"}
+{"id":"one","withdraw":true}
+```
+
+The first request starts immediately if capacity is free. Another request for
+a running test joins without taking a slot. Withdrawing releases only that
+consumer. Pending work starts in arrival order as slots free up. By default
+each process runs one distinct test. For compatible, order-independent tests
+only, set `--limit` to combine up to 64 distinct waiting tests in one process.
+There is no timer to gather a larger group. Completed results never serve
+future requests. Closing input drains the queue.
+
+Use `queued`, `joined`, `admitted` and `finished` to trace the physical work.
+Only per-ID `observed-pass` means the exact names and counts were observed.
+A nonzero process gives every attached request `nonzero`. Missing or ambiguous
+evidence gives `inconclusive`. A changed bundle gives `stale` and disables
+further admissions. A mismatched request digest rejects just that request.
+Treat lost output, unknown IDs, duplicate IDs, protocol errors, withdrawal
+and any missing verdict as no evidence. The worker's exit code describes
+the transport only. Recheck consumer inputs before using any observation.
+
+Use bounded sessions and cap outstanding demand at the host. IDs are retained
+for the session. Timeout defaults to 120 seconds per test process and does
+not manage grandchildren. Hashing before and after each run covers file
+contents, names and modes in the bundle. Symlinks are unsupported. It cannot
+detect transient changes, external files, runtime or environment changes.
+Run trusted code only in an isolated environment. Keep all normal checks and
+compare them independently. A larger batch can mask order-dependent faults.

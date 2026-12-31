@@ -1,0 +1,191 @@
+"""One trusted host, one immutable test bundle, overlapping advisory requests."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import itertools
+import json
+from pathlib import Path
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
+from cohort import digest, execute  # noqa: E402
+
+
+def fingerprint(root):
+    h = hashlib.sha256()
+
+    def entries(folder):
+        for path in sorted(folder.iterdir()):
+            yield path
+            if path.is_dir() and not path.is_symlink():
+                yield from entries(path)
+
+    if root.is_symlink():
+        raise ValueError("bundle root changed")
+    for path in entries(root):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError("use a regular, self-contained bundle")
+        entry = (
+            str(path.relative_to(root)),
+            path.stat().st_mode,
+            None if path.is_dir() else digest(path),
+        )
+        h.update(json.dumps(entry).encode())
+    return h.hexdigest()
+
+
+class Admission:
+    def __init__(self, bundle, limit, emit):
+        self.bundle = bundle
+        self.limit = limit
+        self.emit = emit
+        self.seen = set()
+        self.pending = {}
+        self.running = {}
+        self.ids = itertools.count(1)
+        self.disabled = False
+
+    def request(self, event):
+        if not isinstance(event, dict):
+            return self.emit(status="invalid")
+        key = event.get("id")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", key):
+            return self.emit(status="invalid")
+        if set(event) == {"id", "withdraw"} and event["withdraw"] is True:
+            for members in [self.pending, *(r[1] for r in self.running.values())]:
+                if members.pop(key, None) is not None:
+                    return self.emit(id=key, status="withdrawn")
+            return self.emit(id=key, status="absent")
+        if key in self.seen:
+            return self.emit(id=key, status="duplicate-id")
+        self.seen.add(key)
+        name = event.get("test")
+        if (
+            set(event) != {"id", "test", "bundle"}
+            or not isinstance(name, str)
+            or len(name) > 512
+            or not re.fullmatch(r"[a-zA-Z_]\w*(?:(?:\.|::)\w+)*", name)
+        ):
+            return self.emit(id=key, status="invalid")
+        if self.disabled or event["bundle"] != self.bundle:
+            return self.emit(id=key, status="stale")
+        for run, (names, members) in self.running.items():
+            if name in names:
+                members[key] = name
+                return self.emit(id=key, status="joined", run=run)
+        self.pending[key] = name
+        self.emit(id=key, status="queued")
+
+    def start(self):
+        names = list(dict.fromkeys(self.pending.values()))[: self.limit]
+        selected = set(names)
+        members = {k: v for k, v in self.pending.items() if v in selected}
+        for k in members:
+            del self.pending[k]
+        run = next(self.ids)
+        self.running[run] = (names, members)
+        self.emit(run=run, status="admitted", tests=names, requests=list(members))
+        return run, names
+
+    def finish(self, run, status):
+        names, members = self.running.pop(run)
+        if status == "stale":
+            self.disabled = True
+            for key in self.pending:
+                self.emit(id=key, status="stale")
+            self.pending.clear()
+        if self.disabled:
+            status = "stale"
+        self.emit(run=run, status="finished", outcome=status, tests=names)
+        for key, name in members.items():
+            self.emit(id=key, test=name, run=run, status=status)
+
+
+def verify(args, bundle, names):
+    if fingerprint(args.root) != bundle:
+        return "stale"
+    try:
+        execute(
+            args.language,
+            args.root / args.artifact,
+            names,
+            time.monotonic(),
+            args.timeout,
+        )
+        result = "observed-pass"
+    except subprocess.CalledProcessError:
+        result = "nonzero"
+    except Exception:
+        result = "inconclusive"
+    return result if fingerprint(args.root) == bundle else "stale"
+
+
+def serve(args):
+    started = time.monotonic()
+    bundle = fingerprint(args.root)
+    events = queue.Queue()
+
+    def emit(**fields):
+        print(
+            json.dumps(dict(seconds=time.monotonic() - started, **fields)), flush=True
+        )
+
+    state = Admission(bundle, args.limit, emit)
+
+    def read():
+        try:
+            for line in sys.stdin:
+                try:
+                    event = json.loads(line)
+                except (ValueError, RecursionError):
+                    event = None
+                events.put(("request", event))
+        finally:
+            events.put(("end", None))
+
+    threading.Thread(target=read, daemon=True).start()
+    emit(status="ready", bundle=bundle)
+    ended = False
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        while not ended or state.running or state.pending:
+            kind, value = events.get()
+            if kind == "end":
+                ended = True
+            elif kind == "request":
+                state.request(value)
+            else:
+                run, future = value
+                state.finish(run, "stale" if future.exception() else future.result())
+            while state.pending and len(state.running) < args.jobs:
+                run, names = state.start()
+                task = pool.submit(verify, args, bundle, names)
+                task.add_done_callback(lambda f, r=run: events.put(("done", (r, f))))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("language", choices=["rust", "csharp"])
+    p.add_argument("root", type=Path)
+    p.add_argument("artifact", type=Path)
+    p.add_argument("--jobs", type=int, default=2)
+    p.add_argument("--limit", type=int, default=1)
+    p.add_argument("--timeout", type=int, default=120)
+    args = p.parse_args()
+    args.root = args.root.resolve(strict=True)
+    if (
+        args.artifact.is_absolute()
+        or ".." in args.artifact.parts
+        or not (args.root / args.artifact).is_file()
+        or not 1 <= args.limit <= 64
+        or min(args.jobs, args.timeout) < 1
+    ):
+        p.error(
+            "supply a relative test artifact, positive limits and batch size 1 to 64"
+        )
+    serve(args)

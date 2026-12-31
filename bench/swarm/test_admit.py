@@ -1,0 +1,105 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
+import subprocess
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from admit import Admission, fingerprint, verify  # noqa: E402
+
+
+class AdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.host = Admission("same", 2, lambda **e: self.events.append(e))
+
+    def ask(self, key, name="a", bundle="same"):
+        self.host.request(dict(id=key, test=name, bundle=bundle))
+
+    def test_follower_uses_no_slot_and_departure_keeps_run(self):
+        self.ask("leader")
+        run, _ = self.host.start()
+        self.ask("follower")
+        self.host.request(dict(id="leader", withdraw=True))
+        self.assertEqual(self.host.pending, {})
+        self.assertEqual(len(self.host.running), 1)
+        self.host.finish(run, "observed-pass")
+        self.assertEqual(
+            [e["id"] for e in self.events if e["status"] == "observed-pass"],
+            ["follower"],
+        )
+        self.ask("later")
+        self.assertEqual(self.host.pending, {"later": "a"})
+
+    def test_fifo_coalesces_only_pending_demand(self):
+        for k in "abcd":
+            self.ask(k, k)
+        self.ask("again", "a")
+        self.host.request(dict(id="b", withdraw=True))
+        run, names = self.host.start()
+        self.assertEqual(names, ["a", "c"])
+        self.assertEqual(list(self.host.pending), ["d"])
+        self.host.finish(run, "nonzero")
+        self.assertEqual(
+            [e["id"] for e in self.events if e["status"] == "nonzero"],
+            ["a", "c", "again"],
+        )
+
+    def test_invalid_key_version_and_filter(self):
+        self.ask("1", bundle="other")
+        self.ask("2", "A|B")
+        self.ask("2")
+        self.assertEqual(
+            [e["status"] for e in self.events], ["stale", "invalid", "duplicate-id"]
+        )
+        self.assertFalse(self.host.pending)
+
+    def test_change_disables_all_consumers_and_later_pass(self):
+        self.ask("x")
+        first, _ = self.host.start()
+        self.ask("y", "b")
+        second, _ = self.host.start()
+        self.ask("z", "c")
+        self.host.finish(first, "stale")
+        self.host.finish(second, "observed-pass")
+        self.ask("after")
+        self.assertCountEqual(
+            [e["id"] for e in self.events if e["status"] == "stale"],
+            ["x", "y", "z", "after"],
+        )
+        self.assertFalse(self.host.pending)
+
+    def test_runtime_dependency_mutation_and_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            args = SimpleNamespace(
+                root=root, artifact="app", language="rust", timeout=10
+            )
+            file = root / "dependency"
+            file.write_text("before")
+            key = fingerprint(root)
+            with patch(
+                "admit.execute", side_effect=lambda *args: file.write_text("after")
+            ) as runner:
+                self.assertEqual(verify(args, key, ["a"]), "stale")
+                self.assertEqual(verify(args, key, ["a"]), "stale")
+                runner.assert_called_once()
+            (root / "link").symlink_to(file)
+            with self.assertRaises(ValueError):
+                fingerprint(root)
+
+    def test_bad_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            args = SimpleNamespace(
+                root=root, artifact="app", language="rust", timeout=10
+            )
+            for error, expected in [
+                (ValueError(), "inconclusive"),
+                (subprocess.CalledProcessError(1, "app"), "nonzero"),
+                (subprocess.TimeoutExpired("app", 1), "inconclusive"),
+            ]:
+                with patch("admit.execute", side_effect=error):
+                    self.assertEqual(verify(args, fingerprint(root), ["a"]), expected)
