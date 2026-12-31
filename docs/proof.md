@@ -128,6 +128,35 @@ So every wrong reuse seen is of a check that also passes on the same inputs. In
 those cases the real run stopped a change that had broken nothing. That is an
 argument for accepting them, not a pass.
 
+## C#, 31 December 2026
+
+One test project of B, built and run with `dotnet test`: 631 tests, about two
+minutes even when nothing needs compiling. The last 15 merges that changed any C#
+were replayed in order, at load 9 to 51. "Everything" kept its build output from
+one merge to the next, as a developer's checkout does.
+
+| 14 merges after the first | Everything | CAT |
+| --- | --- | --- |
+| Median time | 144 s | **1 s** |
+| Slowest | 246 s | 167 s |
+| Total time | 2,176 s | 721 s |
+
+CAT reused 9 passes of 14 and none was wrong. B's own reuse rule, a list of paths
+people keep, matched none of these 15. Over B's last 173 merges that changed C#,
+130 left this project's inputs alone. Processor time was not measured reliably,
+because the compiler and test runner are separate programs.
+
+**A gap people had missed.** Watching the suite showed it reads two documents and
+a deployment file outside every project it refers to. B's list had two of the
+three. Breaking the third fails a test, yet leaves B's key unchanged, so B would
+have reused an old pass and merged it. B's own check of that list misses it,
+since the file's name is put together while the test runs. CAT runs the suite
+again.
+
+Limits: one project, few merges. The entry was written from what CAT saw and then
+shortened by hand: folder listings made by a build guard were left out, and the
+sandbox did not enforce it.
+
 ## What went wrong on the way
 
 - An early version missed files *added* to a folder that a check lists. Its
@@ -167,5 +196,5 @@ limit, or could not be declared exactly. The checks chosen are therefore the
 easier ones. A's 105 take about a quarter of that repository's whole gate, so
 the gate as a whole gains less than the table shows.
 
-No compiled test suite was measured here. Nor does this show that people or
+Only one compiled test project was measured. Nor does this show that people or
 agents finish more correct work: that needs weeks of use.
