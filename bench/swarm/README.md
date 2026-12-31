@@ -112,3 +112,29 @@ Timing excludes builds, artifact digest checks and collection delay. A
 consumer could do other work during this interval. Measure actual blocking
 and request overlap before estimating savings. A fast batch has little value
 if the same executable rarely has multiple consumers at once.
+
+## Ranking index
+
+Run from CAT's root with a trusted local CAR checkout and at least 91
+first-parent commits ending at the requested tip.
+
+```sh
+python3 bench/swarm/benchmark_rank.py /path/to/car TIP
+```
+
+The benchmark pins the tip and measures Rust feature extraction plus complete
+pair ranking in seconds, including database open and close. It compares the
+original two Git diffs per change with the persistent index in a temporary
+store. Any fallback or difference in changed paths, identifier sets, scores
+or ordering fails the run. It requires exactly 90 adjacent changes, including
+changes with no Rust edits.
+
+The first pass fills an empty index. The second repeats all 90 changes. A new
+store then starts with the oldest 34 changes and advances by eight seven times.
+Each rolling window retains 26 changes and introduces eight. The timed order
+alternates. Compare medians excluding the seed. The target is at least 2×
+faster rolling batches with zero mismatches.
+
+These are historical diffs, not independent live branches. Timing begins
+after resolving commits and excludes CLI startup, merge-base discovery,
+screening, builds and tests. The ranker is advisory.

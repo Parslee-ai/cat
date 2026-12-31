@@ -167,6 +167,22 @@ comments and strings too. It can favor large diffs, overlook short names and
 miss indirect dependencies. A score gives no correctness evidence. Always
 check a proposed landing group in full, including zero-overlap changes.
 
+Ranking automatically indexes committed Rust and C# changes across linked
+worktrees. Each call resolves refs and fork points again. The index remembers
+the changed paths for each language and commit pair, then reuses identifiers
+for identical before/after file modes and blob IDs, even on a revised branch.
+Scores and screening decisions are always computed for the current group.
+
+Use `--no-index` to read all diffs directly without touching the index. CAT
+also falls back to direct diffs if the store is unavailable, a diff driver or
+custom diff configuration is present, or a file change cannot be indexed.
+The SQLite files contain paths and identifiers. Keep the store private.
+They live under `$CAT_STORE/rank-v1` (default `~/.cache/cat-tool/rank-v1`),
+partitioned by the resolved common Git directory. Use an absolute store path
+across worktrees. The index grows with observed changes. To reclaim space or
+recover a damaged database, discard the rank-v1 directory between runs.
+See the [history benchmark](../bench/swarm/README.md#ranking-index).
+
 Use `--screen` to spend the top K slots on independent pairs whose individual
 heads merge cleanly with the base. The scan stops as soon as it fills the
 budget or runs out of pairs. It lists encountered ancestor pairs in `stacked`
