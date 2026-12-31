@@ -72,8 +72,9 @@ were always timed last, and choosing by them was counted as free.
 
 **As written beforehand, neither passes.** A misses "no wrong reuse" by one check
 that appears to be random; whether to accept that is for the project's owners. B
-misses the time criterion: where people already keep correct path rules, CAT is not faster
-on a typical change. It saves writing and maintaining them, and does better when
+misses the time criterion: where
+people already keep correct path rules, CAT is not faster on a typical change.
+It saves writing and maintaining them, and does better when
 a rule is so broad that it runs everything.
 
 **The wrong reuse.** One reused pass in A failed when run for real. The same check
@@ -99,6 +100,34 @@ check for real. In 24 cases CAT would have reused 5,574 passes. Ten checks
 really failed; it would have run all ten. Most random edits break nothing, so
 this is weaker evidence than CI's failures.
 
+## Again, on changes nobody had seen
+
+The next 15 merges of A had landed after the declarations were written, and were
+replayed the same night under the same criteria, at load 11 to 63. An attempt
+before it was stopped after three merges to fix stale entries, described below.
+It had one more wrong reuse, of the merge-driver check named here, and those
+three merges are among the 15.
+
+| A, 15 later merges | Everything | CAT |
+| --- | --- | --- |
+| Median time | 210 s | **39 s** |
+| Slowest | 469 s | 202 s |
+| Processor time, all | 5,995 s | 1,780 s |
+
+CAT was faster on all 15. **Time and work are met; "no wrong reuse" is missed
+again**, 3 times in 1,256. Each of the three checks passed 5 repeats out of 5 on
+the same commit, and this time the output was kept:
+
+- Two were one check that demanded a cache hit within 3 seconds by the clock. On
+  the busy Mac it took 8 and 4. That limit has since been removed: other lines
+  already prove the hit.
+- One was a test of merge drivers that deletes the details of its own failure.
+  Its cause is not known.
+
+So every wrong reuse seen is of a check that also passes on the same inputs. In
+those cases the real run stopped a change that had broken nothing. That is an
+argument for accepting them, not a pass.
+
 ## What went wrong on the way
 
 - An early version missed files *added* to a folder that a check lists. Its
@@ -117,6 +146,11 @@ this is weaker evidence than CI's failures.
   files Git does not track, and an edit to one was missed. A reviewer found it. In
   the replays the only such files were the planted ones. Those files are now refused, and all 105 checks of
   A still pass.
+
+- Declarations go stale. Within a day two of A's 105 checks read a file that had
+  not existed, and being refused it failed them. `check` now runs such a check
+  again without that limit and saves nothing. This happened 8 times in the 15
+  later merges.
 
 ## In use
 
