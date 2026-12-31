@@ -73,3 +73,42 @@ class Examples(unittest.TestCase):
             self.assertEqual(examples.inspect(drafts)["result"], "overlap")
             with self.assertRaises(ValueError):
                 examples.inspect([drafts[0], drafts[0]])
+
+
+class Assignments(unittest.TestCase):
+    def setUp(self):
+        import assign
+
+        self.inspect = assign.inspect
+        self.base = "a" * 40
+        self.rows = [["cost", "Rush", 750], ["cost", "Normal", 0]]
+        self.plan = [self.base, self.rows, [[0, 0]], [[1], [0]], [[1]]]
+
+    def test_prior_expectation_and_explicit_revision(self):
+        report = self.inspect(self.plan, self.base)
+        self.assertEqual(report["conflicts"], [[[0, 0], [1, 1]]])
+        self.assertEqual(report["comparisons"], 2)
+        self.assertNotIn("Rush", json.dumps(report))
+        revised = self.plan[:3] + [[[1], [0, 0]], [[1]]]
+        new = self.inspect(revised, self.base, self.plan)
+        self.assertEqual(new["result"], "overlap")
+        self.assertEqual(new["previous"], report["plan"])
+        self.assertNotEqual(new["plan"], report["plan"])
+        self.assertEqual(
+            self.inspect(self.plan[:3] + [[[1]]], self.base)["result"], "disjoint"
+        )
+
+    def test_bad_reference_or_changed_scope(self):
+        for bad in ([], [[True]], [[-1]], [[2]], [[0], [0]], [[1, []]], [[1, 2, 3]]):
+            with self.assertRaises(ValueError):
+                self.inspect(self.plan[:3] + [bad], self.base)
+        for bad in (
+            self.plan[:-1],
+            self.plan[:3] + [[[0], [1]], [[1]]],
+            self.plan[:3] + [[[1]], [[1]]],
+            [self.base, [self.rows[0], ["cost", "Normal", False]], *self.plan[2:]],
+        ):
+            with self.assertRaises(ValueError):
+                self.inspect(bad, self.base, self.plan)
+        with self.assertRaises(ValueError):
+            self.inspect(self.plan, "b" * 40)

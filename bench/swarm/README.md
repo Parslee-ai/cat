@@ -283,3 +283,51 @@ second-parent messages, partial reversals, fixes made in place, related
 tasks, CI and user impact before attributing a failure. An intervening
 change may be unrelated. Count the integrated task once and charge repairs
 to it. The report cannot establish correctness or authorize release.
+
+## Compare assignments before work starts
+
+Use this when the dispatcher already has a versioned example table and
+knows which cases each participant will touch. Example plan for a feature
+author making Rush free and a test author preserving both old prices, with
+a placeholder for the common Git base
+
+```json
+[
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  [["fee", "Rush", 750], ["fee", "Normal", 0]],
+  [[0, 0]],
+  [[1], [0]]
+]
+```
+
+Supply the full commit ID independently from the checkout. The dispatcher
+must verify the table belongs to that base. CAT checks the supplied IDs
+for equality and does not derive behavior from source or prose.
+
+```sh
+base=$(git rev-parse HEAD)
+python3 tools/assign.py --base "$base" plan.json
+python3 tools/assign.py --base "$base" --original plan.json revised.json
+```
+
+After the base and table, give one list per participant in dispatch order.
+Each selection is a zero-based table index in brackets. Add a second
+element for an explicit proposed answer, including null. Each contract and
+typed input must identify a single baseline row. Include affected cases
+beyond the new boundary if their price also changes.
+
+Exit 1 identifies disagreements. Here `[[0,0],[1,1]]` connects the feature
+author's first selection to the test author's second selection. Route each
+side its own selection index and the other participant's number through
+the existing task channel. Drop stale notices if the base, roster or plan
+digest changes. Keep the plan and digest local. Exit 2 means inconclusive.
+Exit 0 distinguishes agreeing overlap from disjoint selections. Neither
+proves compatibility outside the selected cases.
+
+Resolve intent with the task owner. For example, if Rush should be free,
+the test author can propose `[[1],[0,0]]` for the integrated contract.
+Use the pinned original to reject lost coverage or a changed baseline.
+Check the returned previous digest against the original receipt. Review
+every changed answer. Preserve old behavior checks on the base and run
+the agreed expectations on the candidate. Never silently rewrite tests,
+hold a submission to improve lead time or waive an integration gate.
