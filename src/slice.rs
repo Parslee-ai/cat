@@ -402,16 +402,17 @@ fn blames_slice(line: &str, plan: &Plan) -> bool {
     let Some((_, message)) = line.split_once(": error ") else {
         return false;
     };
-    let message = message.split(" [").next().unwrap_or(message);
+    // The compiler quotes the names it could not make sense of.
     message
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| word.len() > 2)
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .flat_map(csharp::words)
         .any(|word| {
-            let lower = word.to_lowercase();
             plan.left_out.values().any(|file| {
                 file.types.contains(word)
                     || file.extensions.contains(word)
-                    || file.labels.contains(&lower) && file.mentions.contains(word)
+                    || file.mentions.contains(word) && file.labels.contains(&word.to_lowercase())
             })
         })
 }
@@ -504,6 +505,24 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_error_naming_something_left_out_is_blamed_on_the_slice() {
+        let plan = Plan {
+            project: PathBuf::new(),
+            folder: PathBuf::new(),
+            compiled: 1,
+            left_out: files(&[("gone", "class Gone { void M() { for (;;) { } } }")]),
+        };
+        let blamed = |line: &str| blames_slice(line, &plan);
+        assert!(blamed(
+            "a.cs(1,2): error CS0246: The type 'Gone<X>' could not be found [a.csproj]"
+        ));
+        assert!(!blamed(
+            "a.cs(1,2): error CS0117: 'Kept' has no definition for 'Two' [Gone.csproj]"
+        ));
+        assert!(!blamed("a.cs(1,2): warning CS0246: 'Gone'"));
+    }
 
     fn files(list: &[(&str, &str)]) -> Files {
         list.iter()
