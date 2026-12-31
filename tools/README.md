@@ -38,6 +38,14 @@ This is one reproducer, not necessarily the smallest or only one. A passing
 batch says nothing about whether an earlier subset could have shipped safely.
 Run the normal gate on every actual landing.
 
+Before each checkout or object check, the worker resolves the local branch
+names again. If any tip moved or disappeared, CAT skips remaining launches
+and retries on the next watch interval. This includes repeats and attempts
+to narrow a failure. Already running checks can finish. A withdrawn batch
+may have empty `cases`. The final ref check still applies. Changes between
+samples can escape observation. Full commit IDs stay pinned. CAT does not
+fetch remote updates or control queues inside your check command.
+
 ## Consuming the stream
 
 Each line replaces the prior observation for this invocation. `refs` lists

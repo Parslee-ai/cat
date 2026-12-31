@@ -23,6 +23,9 @@ jobs:
         run: python3 -m unittest discover -s bench/swarm -p 'test_rank*.py'
       - name: Check interactions hidden by larger groups
         run: python3 -m unittest discover -s bench/swarm -p 'test_replay.py'
+      - name: Check queued snapshots and control reuse
+        working-directory: bench/swarm
+        run: python3 -m unittest test_batch test_history
       - name: Check seven-day review of integrated outcomes
         run: python3 -m unittest discover -s bench/swarm -p 'test_follow.py'
       - name: Check concurrent admission and per-run CPU accounting

@@ -77,6 +77,32 @@ print("PASS")
             self.assertEqual(r["controls"]["eligible"], 0)
             self.assertEqual(r["result"], "inconclusive-controls")
 
+    def test_stale_batch_retries_even_if_original_tips_return(self):
+        with (
+            patch("integrate.time.sleep", side_effect=[None]),
+            patch(
+                "integrate.batch",
+                side_effect=[
+                    dict(result="stale", current=False),
+                    dict(
+                        result="pass", current=True, base="base", heads=[self.a, self.c]
+                    ),
+                ],
+            ),
+        ):
+            events = observe(
+                self.root,
+                "base",
+                [self.a, self.c],
+                self.command,
+                jobs=1,
+                objects=False,
+                timeout=15,
+                watch=1,
+            )
+            self.assertEqual(next(events)["result"], "stale")
+            self.assertEqual(next(events)["result"], "pass")
+
     def test_failed_control_never_reused(self):
         self.script.write_text("print('FAIL bad');exit(1)")
         self.check(self.a, self.b)

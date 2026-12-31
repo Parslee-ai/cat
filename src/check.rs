@@ -6,7 +6,7 @@ use crate::{
     answer, answered, asked, identify_in, open_store, parse, worktree, Asked, Identified, Memo,
 };
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -154,15 +154,21 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     } else {
         Memo::new()
     };
-    let next = AtomicUsize::new(0);
+    // Offer every check once before blocking on another worktree. A busy
+    // key moves to the back exactly once, so there is no polling or starvation.
+    let pending = Mutex::new(
+        (0..queue.len())
+            .map(|i| (i, false))
+            .collect::<VecDeque<_>>(),
+    );
     let done = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..jobs.min(queue.len()) {
             scope.spawn(|| loop {
-                let turn = next.fetch_add(1, Ordering::SeqCst);
-                let Some((name, check)) = queue.get(turn) else {
+                let Some((turn, retry)) = pending.lock().unwrap().pop_front() else {
                     break;
                 };
+                let (name, check) = queue[turn];
                 let handoff = folder.join(turn.to_string());
                 let args = check.args(name, shadow);
                 // Only a help: without it, the run reads its inputs itself and
@@ -170,18 +176,21 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                 let known = parse(&args[1..])
                     .ok()
                     .and_then(|run| Some((identify_in(&run, root, &memo, "").ok()?, run)));
-                let reused =
-                    known
-                        .as_ref()
-                        .zip(store.as_ref())
-                        .and_then(|((found, run), store)| {
-                            let failed = failed.contains(found.key.as_str())
-                                || random.contains(name.as_str());
-                            if failed {
-                                return None;
+                let reused = match (known.as_ref(), store.as_ref(), position) {
+                    (Some((found, run)), Some(store), Some(position))
+                        if !failed.contains(found.key.as_str())
+                            && !random.contains(name.as_str()) =>
+                    {
+                        match answered(run, store, root, &found.key, position, retry) {
+                            Ok(event) => event,
+                            Err(_) => {
+                                pending.lock().unwrap().push_back((turn, true));
+                                continue;
                             }
-                            answered(run, store, root, &found.key, position?)
-                        });
+                        }
+                    }
+                    _ => None,
+                };
                 let result = match reused {
                     Some(event) => {
                         let _ = writeln!(io::stdout(), "pass  reused {name}");
