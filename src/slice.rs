@@ -547,7 +547,35 @@ enum Outcome {
     Doubt(String),
 }
 
+/// MSBuild compares dates, and takes an edit that kept an old one for no edit.
+/// Without its assembly it compiles again.
+fn forget_other_contents(plan: &Plan, folder: &Path) -> io::Result<()> {
+    let mut kept = Sha256::new();
+    for (path, digest) in &plan.digests {
+        if !plan.left_out.contains_key(path) {
+            kept.update(digest);
+        }
+    }
+    let kept = kept.finalize();
+    let (record, built) = (folder.join("compiled"), folder.join("obj"));
+    if fs::read(&record).is_ok_and(|last| last == kept[..]) {
+        return Ok(());
+    }
+    if built.is_dir() {
+        for entry in fs::read_dir(built)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|kind| kind == "dll") {
+                fs::remove_file(path)?;
+            }
+        }
+    }
+    fs::write(record, kept)
+}
+
 fn run(command: &[String], plan: &Plan, folder: &Path) -> Result<Outcome, String> {
+    if let Err(e) = forget_other_contents(plan, folder) {
+        return Ok(Outcome::Doubt(format!("{}: {e}", folder.display())));
+    }
     // Every project reads this file, and would be compiled again if it were
     // newer than its output. MSBuild notices a changed list by itself.
     let written = fs::File::create(folder.join("slice.targets")).and_then(|mut file| {
