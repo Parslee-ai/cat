@@ -32,6 +32,7 @@ jobs:
       - name: Check build selection
         run: python3 -m unittest discover -s bench/swarm -p 'test_ci_build.py'
       - run: cargo test --locked
+      - run: cargo test --locked --test csharp -- --ignored
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo install --locked --path . --root "$RUNNER_TEMP/cat"
       - name: A second checkout reuses the first one's pass
