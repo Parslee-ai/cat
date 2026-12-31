@@ -36,6 +36,9 @@ correct. That needs use over weeks.
 
 # Results, 30 December 2026
 
+The first of three runs on A. The last, on 31 December, met the criteria and is
+below, with what to hold against it.
+
 Two private repositories on one Mac that other agents were using at the time
 (load 11 to 51), so times vary; processor time varies less. Real merges, in
 order. "Rules" means the repository's own hand-written list of paths for each
@@ -143,6 +146,39 @@ Written on 31 December 2026, before any of these merges was replayed.
   fails when run for real misses "no wrong reuse", random or not.
 - **It is the last:** whatever it shows is the result. A later version of CAT
   needs a new trial.
+
+### Its result
+
+| A, 21 merges after the first | Everything | CAT |
+| --- | --- | --- |
+| Median time | 91 s | **37 s** |
+| Slowest | 227 s | 64 s |
+| Processor time, all | 6,609 s | 2,619 s |
+
+| Criterion | Result |
+| --- | --- |
+| Time | met: 59% less (medians), and faster on all 21 |
+| Processor time | met: 60% less |
+| No wrong reuse | met: none in 1,641 |
+| Seeded faults | not repeated; met in the first results above |
+| Noise | met with help: the one check known to be random was named and ran 20 times before it was trusted again |
+
+**On these merges A meets the criteria.** Load was 8 to 24. What to hold against
+that:
+
+- **The two runs before it missed.** Two of their four wrong reuses came from a
+  time limit that was then removed from the check, not from a change to CAT.
+- **CAT was told about the random check.** It cannot know one until it has seen
+  it both pass and fail.
+- **Nothing really failed.** All 105 checks passed on all 22 merges, so this run
+  shows that reuse agrees with real runs, not that CAT catches a broken change.
+  The evidence for that is still the 17 CI failures and the planted faults.
+- **None in 1,641 is not never.** Were reuses independent, it would fit a true
+  rate of up to about 1 in 550.
+- **It was started four times.** Three starts were stopped for mistakes in the
+  setup, two of them over the wrong list of merges. One had finished the first of
+  these 22, so that merge had been replayed before after all. No start showed a
+  wrong reuse.
 
 ## C#, 31 December 2026: a first look
 

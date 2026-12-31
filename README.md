@@ -145,11 +145,15 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 
 ## Does it work?
 
-Partly. On one repository's next 15 merges the median wait for 105 checks fell
-from 210 s to 39 s. In 3 of 1,256 reuses the check failed when run for real, each
-time a check that fails at random. On another repository's Node tests CAT was slower than path rules people keep by
-hand. There, watching one C# suite showed a file that its CI's hand-kept list had
+On one repository, yes. In the last of three runs, over 22 merges in a row, the
+median wait for 105 checks fell from 91 s to 37 s, with 60% less processor time
+and no wrong answer in 1,641 reuses. The two runs before it had 4 wrong in 2,238,
+each of a check that fails at random.
+
+On a second repository, no. CAT was slower there than path rules people keep by
+hand for its Node tests, though it found a file that another hand-kept list had
 missed.
+
 [Everything measured, including what failed](docs/proof.md).
 
 ## License
