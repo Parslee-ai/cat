@@ -79,6 +79,76 @@ print('PASS')""",
         self.assertEqual(result["cases"][-1]["result"], "inconclusive-controls")
         self.assertEqual(result["cases"][0]["result"], "pass")
 
+    def advance(self, parent, name, value):
+        git(self.root, "checkout", "--detach", parent)
+        (self.root / name).write_text(value)
+        git(self.root, "add", name)
+        git(
+            self.root,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "advance",
+        )
+        return git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def test_diverged_controls_and_combinations_see_the_landing_base(self):
+        base = self.advance("base", "marker", "latest")
+        later = self.advance(base, "other.rs", "newer")
+        cmd = [
+            sys.executable,
+            "-c",
+            """from pathlib import Path
+assert Path("marker").read_text()=="latest"
+if Path("caller.rs").read_text() and "currency" in Path("api.rs").read_text():
+    print("FAIL price")
+    exit(1)
+print("PASS")""",
+        ]
+        for share, count in [(True, 10), (False, 19)]:
+            report = replay(
+                self.root,
+                base,
+                ["api.rs", "caller.rs", later],
+                cmd,
+                onto=True,
+                share=share,
+                all_subsets=True,
+            )
+            self.assertEqual(
+                [c["result"] for c in report["cases"]],
+                ["interaction", "pass", "pass", "interaction"],
+            )
+            self.assertEqual(len(report["runs"]), count)
+            self.assertEqual(len(report["control_trees"]), 3)
+            self.assertTrue(all(report["control_trees"].values()))
+
+    def test_stacked_and_base_conflict_do_not_hide_independent_pair(self):
+        base = self.advance("base", "api.rs", "conflict")
+        stacked = self.advance("caller.rs", "marker", "stacked")
+        report = replay(
+            self.root,
+            base,
+            ["api.rs", "caller.rs", stacked, "other.rs"],
+            [sys.executable, "-c", "print('PASS')"],
+            onto=True,
+            all_subsets=True,
+        )
+        self.assertEqual(
+            [c["result"] for c in report["cases"][:6]],
+            ["base-conflict"] * 3 + ["stacked", "pass", "pass"],
+        )
+        self.assertEqual(len(report["cases"]), 11)
+        self.assertEqual(len(report["runs"]), 6)
+        self.assertEqual(list(report["control_trees"].values()).count(None), 1)
+        with self.assertRaisesRegex(ValueError, "already included"):
+            replay(self.root, base, ["base", "other.rs"], ["false"], onto=True)
+
     def test_no_proof(self):
         for command in ["pass", "print('FAIL E'); exit(1)", "exit(2)"]:
             data = self.run_checks(command)
