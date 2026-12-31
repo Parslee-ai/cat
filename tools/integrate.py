@@ -2,29 +2,56 @@
 
 import argparse
 import json
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
-from replay import batch, snapshot  # noqa: E402
+from replay import batch, snapshot, ControlHistory  # noqa: E402
 
 
-def observe(repo, base, heads, command, *, jobs, objects, timeout, watch):
+def observe(
+    repo,
+    base,
+    heads,
+    command,
+    *,
+    jobs,
+    objects,
+    timeout,
+    watch,
+    control_policy="fresh",
+    control_input=(),
+):
     """Emit one JSON replacement per state change. Never queue obsolete snapshots."""
     previous = None
     refs = [base, *heads]
+    history = None if control_policy == "fresh" else ControlHistory(control_policy)
+
+    def inputs():
+        return tuple(
+            hashlib.sha256(Path(p).read_bytes()).digest() for p in control_input
+        )
+
+    previous_inputs = None
     while True:
         try:
+            scope = inputs()
             live = [snapshot(repo, ref) for ref in refs]
-        except subprocess.CalledProcessError:
+        except (OSError, subprocess.CalledProcessError):
             live = None
         if live is None:
             if previous != "unavailable":
                 yield dict(result="unavailable", current=False, refs=refs)
             previous = "unavailable"
-        elif live != previous:
+            if history is not None:
+                history.passes.clear()
+        elif live != previous or scope != previous_inputs:
+            if history is not None and scope != previous_inputs:
+                history.passes.clear()
+            previous_inputs = scope
             if previous is not None and previous != "unavailable":
                 yield dict(
                     result="stale", current=False, refs=refs, superseded=previous
@@ -38,8 +65,15 @@ def observe(repo, base, heads, command, *, jobs, objects, timeout, watch):
                     jobs=jobs,
                     objects=objects,
                     timeout=timeout,
+                    history=history,
                 )
+                if scope != inputs():
+                    if history is not None:
+                        history.passes.clear()
+                    result = dict(result="stale", current=False)
             except (subprocess.CalledProcessError, OSError, ValueError) as error:
+                if history is not None:
+                    history.passes.clear()
                 yield dict(
                     result="inconclusive",
                     current=False,
@@ -66,6 +100,10 @@ def main():
     parser.add_argument("--objects", action="store_true")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--watch", type=int, metavar="SECONDS")
+    parser.add_argument(
+        "--control-policy", choices=["fresh", "audit", "reuse"], default="fresh"
+    )
+    parser.add_argument("--control-input", type=Path, action="append", default=[])
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command[:1] == ["--"]:
@@ -78,6 +116,8 @@ def main():
         parser.error("supply two to eight heads, positive limits and a trusted oracle")
     if args.watch is not None and args.watch < 1:
         parser.error("watch interval must be at least one second")
+    if args.control_policy != "fresh" and (not args.watch or not args.control_input):
+        parser.error("audit and reuse require --watch and at least one --control-input")
     for event in observe(**vars(args)):
         print(json.dumps(event), flush=True)
         if args.watch is None:

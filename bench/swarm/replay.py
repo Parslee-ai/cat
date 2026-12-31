@@ -109,7 +109,21 @@ def combine(repo, a, b):
     return commit, tree
 
 
-def batch(source, base, heads, command, jobs=2, timeout=120, objects=False):
+class ControlHistory:
+    """One immutable execution scope. Retain only the previous round's passes."""
+
+    def __init__(self, policy):
+        if policy not in ("audit", "reuse"):
+            raise ValueError("unknown control policy")
+        self.policy = policy
+        self.passes = {}
+        self.disabled = False
+        self.round = 0
+
+
+def batch(
+    source, base, heads, command, jobs=2, timeout=120, objects=False, history=None
+):
     """Check a proposed landing order, with independent controls on the same base."""
     start = time.monotonic()
     source = Path(source).resolve()
@@ -166,8 +180,53 @@ def batch(source, base, heads, command, jobs=2, timeout=120, objects=False):
         # Populate the prefix cache serially. Only oracle executions run in parallel.
         for part in [*controls, group]:
             compose(part)
+        pending = [*controls, group]
+        prior = {}
+        keys = {}
+        if history is not None:
+            history.round += 1
+            for part in controls:
+                if cache[part] is None:
+                    continue
+                tree = cache[part][1]
+                key = (source, base, part, tree, tuple(command), objects, timeout)
+                keys[part] = key
+                if not history.disabled and key in history.passes:
+                    prior[part] = history.passes[key]
+            # Do not even submit followers to the worker queue.
+            if history.policy == "reuse":
+                pending = [part for part in pending if part not in prior]
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            cases = list(pool.map(check, [*controls, group]))
+            measured = dict(zip(pending, pool.map(check, pending)))
+            # Never attribute an interaction using a remembered control.
+            if prior and measured[group]["result"] != "pass":
+                refresh = [part for part in prior if part not in measured]
+                measured.update(zip(refresh, pool.map(check, refresh)))
+        if history is not None:
+            disagreements = []
+            for part, origin in prior.items():
+                if part in measured:
+                    measured[part]["audited_round"] = origin
+                    if measured[part]["result"] != "pass":
+                        disagreements.append(list(part))
+                else:
+                    measured[part] = dict(
+                        heads=list(part),
+                        tree=cache[part][1],
+                        result="pass",
+                        runs=[],
+                        reused_round=origin,
+                    )
+            if disagreements:
+                history.disabled = True
+            report["controls"] = dict(
+                policy=history.policy,
+                round=history.round,
+                eligible=len(prior),
+                disabled=history.disabled,
+                disagreements=disagreements,
+            )
+        cases = [measured[part] for part in [*controls, group]]
         report["cases"] = cases
         outcome = cases[-1]["result"]
         if any(c["result"] != "pass" for c in cases[:-1]):
@@ -191,6 +250,12 @@ def batch(source, base, heads, command, jobs=2, timeout=120, objects=False):
         current = pin() == pinned
     except subprocess.CalledProcessError:
         current = False
+    if history is not None:
+        history.passes = {
+            key: measured[part].get("reused_round", history.round)
+            for part, key in keys.items()
+            if current and not history.disabled and measured[part]["result"] == "pass"
+        }
     report["current"] = current
     if not current:
         report["previous_result"] = report["result"]
