@@ -231,6 +231,13 @@ Screening checks ancestry in its isolated Git repository. It walks up to
 4,096 commits outside the base together for all heads. A longer or failed
 walk falls back to checking ancestry as each head is needed.
 
+Ordinary screening keeps one `git merge-tree --stdin` process in the scratch
+repository. It sends only the next required control and waits for its result.
+If Git does not support the stream, stops replying for five seconds, emits
+an invalid record or exits unsuccessfully, CAT discards the batch and reruns
+screening with individual Git commands. The distinct-tree mode still builds
+individual control commits for its additional comparisons.
+
 Use `--screen` to spend the top K slots on independent pairs whose individual
 heads merge cleanly with the base. The scan stops as soon as it fills the
 budget or runs out of pairs. It lists encountered ancestor pairs in `stacked`

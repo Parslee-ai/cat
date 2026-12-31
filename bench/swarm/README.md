@@ -207,6 +207,29 @@ On a shared M5 Max with 32 historical heads, cold time went from 1.988 to
 rolling time from 1.710 to 1.201 seconds. Independent branches still require
 merge controls, and small budgets may only visit a few heads.
 
+### Screening independent branches
+
+From the candidate CAT checkout, use a trusted baseline checkout and a JSON
+file with a `heads` array of 32 branch names or commit IDs. Choose one base.
+Keep the same pinned heads and order across comparisons.
+
+```sh
+python3 bench/swarm/benchmark_rank_cli.py /path/to/repo BASE /path/to/baseline-cat --independent heads.json
+```
+
+Before timing, the runner resolves the inputs, checks that no head contains
+another and verifies a single merge base for each unlanded head. It prints
+the pinned IDs for local replay. Keep them private for private projects.
+
+Measure the first five candidates and a full scan of 496 pairs. Each arm
+keeps a separate index across both budgets. Each budget starts with one
+seed excluded from the median, followed by seven alternating paired runs. Each
+measurement includes the entire ranking CLI with screening and fresh merge
+controls. The runner rejects unequal stdout, stderr (including fallback)
+and unexpected stacked pairs. Only the first seed starts with empty indexes.
+The target is at least 1.5× faster median full scans without slowing down
+the default five-result request.
+
 ## Audit whether a group hides a smaller failure
 
 Run `python3 subsets.py` here with Rust and .NET 10 installed. It checks two

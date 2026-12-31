@@ -21,18 +21,46 @@ def main():
     parser.add_argument(
         "--screen", action="store_true", help="also verify stacked pairs"
     )
+    parser.add_argument(
+        "--independent",
+        type=Path,
+        help="JSON with 32 independent heads to screen against the supplied base tip",
+    )
     args = parser.parse_args()
     tip = snapshot(args.repo, args.tip)
-    ids = git(args.repo, "rev-list", "--first-parent", "-65", tip).stdout.splitlines()
-    if len(ids) != 65:
-        parser.error("need 65 first-parent commits")
+    if args.independent:
+        refs = json.loads(args.independent.read_text())["heads"]
+        heads = [snapshot(args.repo, ref) for ref in refs]
+        if (
+            len(heads) != 32
+            or len(set(heads)) != 32
+            or set(
+                git(
+                    args.repo, "merge-base", "--independent", *heads
+                ).stdout.splitlines()
+            )
+            != set(heads)
+        ):
+            parser.error("need 32 distinct independent heads")
+        for head in heads:
+            bases = git(args.repo, "merge-base", "--all", tip, head).stdout.splitlines()
+            if len(bases) != 1 or bases[0] == head:
+                parser.error("need one fork point and an unlanded change per head")
+        args.screen = True
+        print(json.dumps(dict(base=tip, heads=heads)), flush=True)
+    else:
+        ids = git(
+            args.repo, "rev-list", "--first-parent", "-65", tip
+        ).stdout.splitlines()
+        if len(ids) != 65:
+            parser.error("need 65 first-parent commits")
+        print(json.dumps(dict(tip=tip, oldest=ids[-1])), flush=True)
     roots = [args.baseline, Path(__file__).resolve().parents[2]]
-    print(json.dumps(dict(tip=tip, oldest=ids[-1])), flush=True)
 
     with tempfile.TemporaryDirectory() as directory:
 
-        def compare(label, base, heads, reverse=False):
-            options = ["rust", "--repo", args.repo, "--base", base, "--top", "496"]
+        def compare(label, base, heads, reverse=False, top=496):
+            options = ["rust", "--repo", args.repo, "--base", base, "--top", str(top)]
             if args.screen:
                 options.append("--screen")
             for head in heads:
@@ -57,11 +85,24 @@ def main():
                 outputs[0] != outputs[1]
                 or report["base"] != base
                 or report["heads"] != heads
-                or len(report["stacked" if args.screen else "candidates"]) != 496
+                or report["pairs"] != 496
+                or (args.independent and report["stacked"])
+                or (
+                    not args.independent
+                    and len(report["stacked" if args.screen else "candidates"]) != 496
+                )
             ):
                 raise RuntimeError("CLI output mismatch")
             print(
-                json.dumps(dict(batch=label, baseline=times[0], candidate=times[1])),
+                json.dumps(
+                    dict(
+                        batch=label,
+                        baseline=times[0],
+                        candidate=times[1],
+                        controls=len(report.get("controls", {})),
+                        candidates=len(report["candidates"]),
+                    )
+                ),
                 flush=True,
             )
             return times
@@ -74,6 +115,16 @@ def main():
                 ),
                 flush=True,
             )
+
+        if args.independent:
+            for top in (5, 496):
+                compare(f"seed-{top}", tip, heads, top=top)
+                label = f"warm-{top}"
+                summary(
+                    label,
+                    [compare(label, tip, heads, i % 2 == 0, top) for i in range(7)],
+                )
+            return
 
         compare("cold", ids[32], ids[:32])
         summary(
