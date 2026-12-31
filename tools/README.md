@@ -263,3 +263,29 @@ Restart on any change outside the declared files.
 The policies apply only to the committed-ref watcher. They never supply a
 required gate receipt. Compare later independent results and revert to
 `fresh` if the assumptions do not hold.
+
+## Use an existing CAT build before requesting a local slot
+
+When you already trust a successful CAT CI run and its exact source,
+retrieve its binary for a local experiment. This is optional. It needs
+the GitHub CLI with read access. Choose the full commit ID independently.
+For a pull request use the tested merge commit from the checkout step.
+The PR tip alone cannot identify it.
+
+```sh
+python3 tools/ci_build.py --run "$RUN_ID" --commit "$TESTED_COMMIT" --out ./candidate
+```
+
+The destination must be new. The tool checks the repository, workflow,
+run attempt, result, OS, architecture, archive digest, recorded checkout
+and binary digest. It writes a non-executable file and a receipt. It never
+starts a run, executes the result or cancels another job. Review the receipt
+and compiler version, and confirm runtime compatibility before using the
+binary. If anything is missing or inconsistent, use the ordinary build.
+Older archives without build.json require a fresh build for this workflow.
+
+The receipt records what this workflow reports. Anyone controlling that
+workflow or its inputs may affect both files. Only use trusted revisions
+and infrastructure. The receipt grants no release approval or test credit.
+A local change, another target or a different build configuration requires
+its own verification.

@@ -23,6 +23,8 @@ jobs:
         run: python3 -m unittest discover -s bench/swarm -p 'test_rank*.py'
       - name: Check interactions hidden by larger groups
         run: python3 -m unittest discover -s bench/swarm -p 'test_replay.py'
+      - name: Check build selection
+        run: python3 -m unittest discover -s bench/swarm -p 'test_ci_build.py'
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo install --locked --path . --root "$RUNNER_TEMP/cat"
@@ -36,8 +38,21 @@ jobs:
           grep -q reused "$RUNNER_TEMP/out"
           cat-tool stats
           cat-tool load 2
+      - name: Record the checkout used for this build
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, os, pathlib, subprocess
+          binary = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cat/bin/cat-tool"
+          build = dict(schema=1, commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                       platform="cat-tool-" + os.environ["RUNNER_OS"] + "-" + os.environ["RUNNER_ARCH"],
+                       rustc=subprocess.check_output(["rustc", "-Vv"], text=True),
+                       sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+          binary.with_name("build.json").write_text(json.dumps(build))
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: cat-tool-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ runner.temp }}/cat/bin/cat-tool
+          path: |
+            ${{ runner.temp }}/cat/bin/cat-tool
+            ${{ runner.temp }}/cat/bin/build.json
           retention-days: 14
