@@ -5,6 +5,7 @@
 //! command runs instead; it must not turn into a pass.
 
 use crate::csharp::{self, File};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -36,6 +37,9 @@ const UNNAMED: [&str; 17] = [
 
 /// Less source than this left out saves less than arranging it costs.
 const WORTHWHILE: u64 = 1_000_000;
+
+/// How often a slice is tried while its files keep changing.
+const ATTEMPTS: usize = 3;
 
 type Files = BTreeMap<PathBuf, File>;
 
@@ -250,22 +254,30 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn read_all(folder: &Path) -> io::Result<Files> {
+type Digest = [u8; 32];
+
+fn digest(text: &[u8]) -> Digest {
+    Sha256::digest(text).into()
+}
+
+fn read_all<T: Send>(
+    folder: &Path,
+    take: impl Fn(&[u8]) -> T + Sync,
+) -> io::Result<BTreeMap<PathBuf, T>> {
     let mut paths = Vec::new();
     sources(folder, &mut paths)?;
     let next = AtomicUsize::new(0);
-    let read = || -> io::Result<Vec<(PathBuf, File)>> {
+    let read = || -> io::Result<Vec<(PathBuf, T)>> {
         let mut files = Vec::new();
         while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let text = fs::read(path)?;
-            files.push((path.clone(), csharp::read(&String::from_utf8_lossy(&text))));
+            files.push((path.clone(), take(&fs::read(path)?)));
         }
         Ok(files)
     };
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..workers).map(|_| scope.spawn(read)).collect();
-        let mut files = Files::new();
+        let mut files = BTreeMap::new();
         for worker in workers {
             files.extend(
                 worker
@@ -277,23 +289,9 @@ fn read_all(folder: &Path) -> io::Result<Files> {
     })
 }
 
-/// Every source file, and when it last changed.
-type Stamp = BTreeMap<PathBuf, (SystemTime, u64)>;
-
-fn stamp(folder: &Path) -> io::Result<Stamp> {
-    let mut paths = Vec::new();
-    sources(folder, &mut paths)?;
-    paths
-        .into_iter()
-        .map(|path| {
-            let file = fs::metadata(&path)?;
-            Ok((path, (file.modified()?, file.len())))
-        })
-        .collect()
-}
-
 struct Plan {
-    stamp: Stamp,
+    /// What every file held when the choice was made.
+    digests: BTreeMap<PathBuf, Digest>,
     project: PathBuf,
     folder: PathBuf,
     compiled: usize,
@@ -355,8 +353,15 @@ fn plan(filter: &str, project: PathBuf) -> Result<Plan, String> {
     if text.contains("<TargetFrameworks>") {
         return Err("the project is built for several frameworks".into());
     }
-    let stamp = stamp(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let mut files = read_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let read = read_all(&folder, |text| {
+        (digest(text), csharp::read(&String::from_utf8_lossy(text)))
+    });
+    let mut digests = BTreeMap::new();
+    let mut files = Files::new();
+    for (path, (digest, file)) in read.map_err(|e| format!("{}: {e}", folder.display()))? {
+        digests.insert(path.clone(), digest);
+        files.insert(path, file);
+    }
     let needed: BTreeSet<PathBuf> = needed(&files, &filter)?.into_iter().cloned().collect();
     if needed.len() * 2 > files.len() {
         return Err(format!(
@@ -371,7 +376,7 @@ fn plan(filter: &str, project: PathBuf) -> Result<Plan, String> {
         return Err("the project is small enough to compile whole".into());
     }
     Ok(Plan {
-        stamp,
+        digests,
         project,
         folder,
         compiled: needed.len(),
@@ -459,15 +464,19 @@ fn blames_slice(line: &str, plan: &Plan) -> bool {
         })
 }
 
-/// Whether the files as they are now would be split the same way. An edit made
-/// during the run could otherwise pass on a mixture that never existed.
+/// Whether the answer is about the files as they are now: the same choice, and
+/// the same contents in every file compiled. An edit made during the run could
+/// otherwise pass on a mixture that never existed.
 fn still_holds(plan: &Plan, filter: &str) -> bool {
-    if stamp(&plan.folder).is_ok_and(|now| now == plan.stamp) {
-        return true;
-    }
-    self::plan(filter, plan.project.clone()).is_ok_and(|now| {
-        now.compiled == plan.compiled && now.left_out.keys().eq(plan.left_out.keys())
-    })
+    let Ok(now) = read_all(&plan.folder, digest) else {
+        return false;
+    };
+    let kept = |path: &PathBuf| !plan.left_out.contains_key(path);
+    let changed = |path: &PathBuf| now.get(path) != plan.digests.get(path);
+    now == plan.digests
+        || !plan.digests.keys().any(|path| kept(path) && changed(path))
+            && self::plan(filter, plan.project.clone())
+                .is_ok_and(|again| again.left_out.keys().eq(plan.left_out.keys()))
 }
 
 fn ordinary(command: &[String]) -> Result<ExitCode, String> {
@@ -506,18 +515,47 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
         Ok(lock) => lock,
         Err(e) => return as_it_is(&format!("{}: {e}", folder.display())),
     };
-    let plan = match plan(&filter, project) {
-        Ok(plan) => plan,
-        Err(why) => return as_it_is(&why),
-    };
+    for _ in 0..ATTEMPTS {
+        let plan = match plan(&filter, project.clone()) {
+            Ok(plan) => plan,
+            Err(why) => return as_it_is(&why),
+        };
+        match run(command, &plan, &folder)? {
+            Outcome::Doubt(why) => return as_it_is(&why),
+            Outcome::Passed if !still_holds(&plan, &filter) => {
+                say!("cat-tool: files changed meanwhile, so the result above doesn't count");
+            }
+            Outcome::Passed => return Ok(concluded(&plan, Some(0))),
+            Outcome::Failed(code) => return Ok(concluded(&plan, code)),
+        }
+    }
+    as_it_is("the files keep changing")
+}
+
+fn concluded(plan: &Plan, code: Option<i32>) -> ExitCode {
+    say!(
+        "cat-tool: the other {} files were not compiled, so this says nothing about them",
+        plan.left_out.len()
+    );
+    exit(code)
+}
+
+enum Outcome {
+    Passed,
+    Failed(Option<i32>),
+    /// Leaving files out may have changed the answer.
+    Doubt(String),
+}
+
+fn run(command: &[String], plan: &Plan, folder: &Path) -> Result<Outcome, String> {
     // Every project reads this file, and would be compiled again if it were
     // newer than its output. MSBuild notices a changed list by itself.
     let written = fs::File::create(folder.join("slice.targets")).and_then(|mut file| {
-        file.write_all(targets(&plan).as_bytes())?;
+        file.write_all(targets(plan).as_bytes())?;
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
     });
     if let Err(e) = written {
-        return as_it_is(&format!("{}: {e}", folder.display()));
+        return Ok(Outcome::Doubt(format!("{}: {e}", folder.display())));
     }
     let total = plan.compiled + plan.left_out.len();
     say!(
@@ -549,7 +587,7 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
             .any(|summary| line.contains(summary));
         if line.contains("No test matches") || line.contains("No test is available") {
             doubt = Some("it found no tests");
-        } else if doubt.is_none() && blames_slice(&line, &plan) {
+        } else if doubt.is_none() && blames_slice(&line, plan) {
             doubt = Some("the errors may come from leaving files out");
         }
     }
@@ -557,17 +595,11 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
     if status.success() && !ran && doubt.is_none() {
         doubt = Some("it did not say that any test ran");
     }
-    if let Some(why) = doubt.filter(|_| !ran) {
-        return as_it_is(why);
-    }
-    if status.success() && !still_holds(&plan, &filter) {
-        return as_it_is("files changed meanwhile, so the result above doesn't count");
-    }
-    say!(
-        "cat-tool: the other {} files were not compiled, so this says nothing about them",
-        plan.left_out.len()
-    );
-    Ok(exit(status.code()))
+    Ok(match doubt.filter(|_| !ran) {
+        Some(why) => Outcome::Doubt(why.into()),
+        None if status.success() => Outcome::Passed,
+        None => Outcome::Failed(status.code()),
+    })
 }
 
 #[cfg(test)]
@@ -577,7 +609,7 @@ mod tests {
     #[test]
     fn only_an_error_naming_something_left_out_is_blamed_on_the_slice() {
         let plan = Plan {
-            stamp: Stamp::new(),
+            digests: BTreeMap::new(),
             project: PathBuf::new(),
             folder: PathBuf::new(),
             compiled: 1,
