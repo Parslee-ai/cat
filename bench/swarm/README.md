@@ -230,3 +230,25 @@ trees are outside this filter. Extra merges cost time, so measure before
 using it with cheap checks. Leave the option off for checks that depend
 on history, revision IDs, runtime state or the environment. Refresh on a
 new base and keep every required integration and release check.
+
+## Share an identical tree after merging
+
+For a deterministic check that reads only the supplied Git tree, use
+`replay.py --objects --share-trees`. This applies even if different
+commits or merge orders produce the same tree. The command receives
+`CAT_REPLAY_GIT_DIR` and `CAT_REPLAY_TREE`. Read blobs with
+`git --git-dir "$CAT_REPLAY_GIT_DIR" cat-file blob "$CAT_REPLAY_TREE:path"`.
+There is no `CAT_REPLAY_COMMIT` in this mode.
+
+All combinations still merge. A physical run records its tree and first
+requesting commit. Each case's `commits` array records the original
+requested commits in the same order as its `checks` indices. Two indices
+can point to the same observation. A combined failure with passing
+controls still needs a fresh repeat for that specific combination.
+Identical inputs do not supply independent corroboration.
+
+Use only when one observation is sufficient. The caller must ensure
+that other objects, refs, history, the environment, time and outside
+services cannot affect the answer. The interface does not enforce purity.
+Sharing ends with this invocation. Keep separate audits, acceptance and
+release checks. The option cannot be used with batch or independent mode.
