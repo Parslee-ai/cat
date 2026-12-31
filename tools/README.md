@@ -289,3 +289,50 @@ workflow or its inputs may affect both files. Only use trusted revisions
 and infrastructure. The receipt grants no release approval or test credit.
 A local change, another target or a different build configuration requires
 its own verification.
+
+## Try a reviewed regression during a draft check
+
+Suppose one contributor edits a price calculation while another adds a
+regression for an existing discount. Both have passing tests. When the
+second contribution adds just one reviewed test, build it alongside the
+first draft's normal tests in an isolated scratch copy. The two authors can
+then see the result before the integration queue. The original project and
+the gate stay unchanged.
+
+Use `draft.py` for a trusted, immutable libtest executable or VSTest bundle.
+The caller prepares the combined build with the ordinary compiler. Check
+that the only added input is the reviewed test and that the project uses
+the same fixtures, settings and dependencies. Do not use this shortcut for
+changes to test setup, module initialization, test discovery or production
+logic on the test branch. Use the [batch observer](#check-a-proposed-landing-batch)
+for independent attribution. Never run an untrusted contributor's code.
+
+Record the bundle digest at build time. The directory must be self-contained
+with regular files and directories. Keep the digest and source identities
+together in the calling host. In a trusted CAT checkout run, for example,
+
+```sh
+bundle=$(PYTHONPATH=tools python3 -c 'from pathlib import Path; from admit import fingerprint; print(fingerprint(Path("bundle")))')
+python3 tools/draft.py rust --root bundle --artifact price_tests \
+  --bundle "$bundle" --regular tests::fee --regular tests::refund \
+  --peer tests::discount
+```
+
+For C# use `csharp`, a test DLL and fully qualified names. Supply every
+originally requested test with a separate `--regular`. Use plain, unique
+test names. Parameterized tests and adapters with different display names
+are outside this pilot. The runner uses a fresh working directory and checks
+the entire bundle before and after each execution.
+
+* `observed-pass` means the requested names passed on this augmented build.
+* `existing-failure` means an original test failed. Inspect all the results.
+* `peer-test-failed-twice` means only the new test failed, including on a
+  second invocation by itself. This records a repeated test identity. The
+  failure reasons can differ. Check diagnostics before reporting a collision.
+* Changed inputs, a missing or duplicate result, an unstable test or an
+  unsupported report cannot establish a pass.
+
+The first status exits 0, the two failure statuses exit 1 and uncertain
+results exit 2. No result approves either original branch or a landing.
+Keep all required individual and combined checks. Count build, fingerprint,
+execution and repeat costs when comparing with a normal draft.
