@@ -38,7 +38,14 @@ def check_tree(repo, oid, command, timeout, objects):
         if objects:
             env.update(CAT_REPLAY_GIT_DIR=str(repo), CAT_REPLAY_COMMIT=oid)
         else:
-            git(repo, "worktree", "add", "--quiet", "--detach", scratch, oid)
+            # Give each concurrent checkout its own Git metadata. Only the
+            # object database is shared, read-only through alternates.
+            fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
+            git(scratch, "init", "--quiet", "--object-format=" + fmt)
+            (Path(scratch) / ".git/objects/info/alternates").write_text(
+                str(repo.resolve() / "objects") + "\n"
+            )
+            git(scratch, "checkout", "--quiet", "--detach", oid)
         try:
             result = subprocess.run(
                 command, cwd=scratch, env=env, capture_output=True, timeout=timeout
@@ -60,9 +67,6 @@ def check_tree(repo, oid, command, timeout, objects):
                     verdict = "fail:" + key
         except subprocess.TimeoutExpired:
             code, verdict = None, "timeout"
-        finally:
-            if not objects:
-                git(repo, "worktree", "remove", "--force", scratch)
     return dict(
         commit=oid, verdict=verdict, exit=code, seconds=time.monotonic() - start
     )
