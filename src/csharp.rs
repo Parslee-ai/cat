@@ -273,16 +273,18 @@ pub fn read(text: &str) -> File {
                     {
                         declare(&tokens, at, open.iter().all(|space| *space), &mut file);
                     }
-                    "using" if word(before) == Some("global") => file.global = true,
+                    "using" if word(before) == Some("global") => {
+                        file.global = true;
+                        let alias = tokens[at..]
+                            .iter()
+                            .take_while(|token| **token != Token::Mark(b';'))
+                            .filter_map(|token| word(Some(token)));
+                        file.reflects |= alias.into_iter().any(acts_unnamed);
+                    }
                     "assembly" | "module" if mark(before, b'[') && mark(after, b':') => {
                         file.global = true;
                     }
-                    // These act on code that never names them. Behind a global
-                    // alias, the files using them can't be told apart.
-                    "ModuleInitializer"
-                    | "ModuleInitializerAttribute"
-                    | "InterceptsLocation"
-                    | "InterceptsLocationAttribute" => initializer = true,
+                    name if acts_unnamed(name) => initializer = true,
                     // Its operators and properties are used without a call.
                     "extension" if mark(after, b'(') || mark(after, b'<') => file.global = true,
                     "this" if word(after).is_some() || mark(after, b'(') => {
@@ -340,9 +342,15 @@ pub fn read(text: &str) -> File {
             Token::Mark(_) => {}
         }
     }
-    file.reflects |= initializer && file.global;
     file.global |= initializer;
     file
+}
+
+/// Whether an attribute acts on code that never names what carries it. Behind a
+/// global alias, the files that use it can't be told apart.
+fn acts_unnamed(attribute: &str) -> bool {
+    let name = attribute.strip_suffix("Attribute").unwrap_or(attribute);
+    matches!(name, "ModuleInitializer" | "InterceptsLocation")
 }
 
 /// Whether this asks something of `X.Assembly` or `X.Module`, which are read
@@ -471,6 +479,7 @@ mod tests {
         for hidden in [
             "class A { [ModuleInitializer] void M() { } }",
             "class A { [System.Runtime.CompilerServices.ModuleInitializerAttribute] void M() { } }",
+            "[assembly: X] class A { [ModuleInitializer] void M() { } }",
             "using Boot = N.ModuleInitializerAttribute; class A { [Boot] void M() { } }",
         ] {
             let file = read(hidden);
