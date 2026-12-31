@@ -80,3 +80,35 @@ command at this empty directory. Filters, submodules, generated files and
 working-tree transformations are absent. Compare the same oracle in full
 checkouts before relying on this optimization for a specific source check.
 The report records which mode ran.
+
+## Do different requests benefit from one test process?
+
+Before building a scheduler, compare simultaneous exact test requests on
+one immutable test executable. Run from a trusted checkout on Linux or macOS.
+Use an already-built libtest binary or a VSTest assembly with its dependencies.
+
+```sh
+python3 cohort.py rust /path/to/test-binary tests::one tests::two
+python3 cohort.py csharp /path/to/Tests.dll Suite.First Suite.Second
+```
+
+The independent arm runs one process per request with at most two workers
+(`--jobs`). The joined arm runs one process for the union. Both use the same
+test runner and filters. Each Rust process uses one test thread. The .NET
+adapter retains its own internal concurrency. Six paired trials by default
+(`--pairs`) use seeded order. Do not mix working directories, environment,
+test settings, artifact versions or trust scopes. Choose tests safe to run
+together and repeatedly. Stateful and parameterized cases are outside scope.
+
+Each JSON line records a matched pair. Each request maps to one physical run
+by index. The runner requires an exact match of names and counts, a successful
+exit and no skips. It checks the artifact digest between arms. It cannot
+establish that runtime dependencies stayed unchanged. Discard incomplete
+experiments. An exception stops the comparison and never supplies a gate pass.
+
+Compare sums by arm for elapsed seconds, CPU seconds of children and
+`request_seconds` (sum of completion latencies from a common ready time).
+Timing excludes builds, artifact digest checks and collection delay. A
+consumer could do other work during this interval. Measure actual blocking
+and request overlap before estimating savings. A fast batch has little value
+if the same executable rarely has multiple consumers at once.
