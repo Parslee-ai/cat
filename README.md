@@ -122,8 +122,16 @@ Start with `--shadow`: the command always runs, and CAT compares the outcome wit
 what it would have reused. If the same inputs both pass and fail, in either
 order, CAT never reuses that result, and `stats` counts it as mixed.
 
-Any doubt means the command runs: a missing input, a failed version check, a
-damaged output, or an input edited during the run. Failures are never reused.
+A missing input, failed version check or damaged output makes CAT run
+the command. Failures are never reused.
+
+If CAT identifies the inputs before a command but they change or become
+unreadable during execution, the command may have seen pieces of different
+versions. CAT records that observation as unknown and skips shadow comparison.
+A successful child then gives `cat-tool run` exit 2 and fails the batch.
+A failing child keeps its exit code. Retry on stable inputs. Keep generated
+files outside declared inputs or use `--skip` for them. This checks the two
+endpoints and cannot detect a change that was undone between them.
 
 A reuse doesn't replay the command's printed output, because output can hold
 credentials.

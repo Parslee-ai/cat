@@ -76,7 +76,7 @@ pub struct Event {
     pub shadow: bool,
     /// Shadow only: whether the stored result agreed with this run.
     pub agreed: Option<bool>,
-    /// The inputs could not be identified, so nothing was looked up or saved.
+    /// No stable input identity could be established for this observation.
     pub unknown: bool,
 }
 
