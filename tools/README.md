@@ -372,3 +372,24 @@ The first status exits 0, the two failure statuses exit 1 and uncertain
 results exit 2. No result approves either original branch or a landing.
 Keep all required individual and combined checks. Count build, fingerprint,
 execution and repeat costs when comparing with a normal draft.
+
+## Check a shared assignment before sending it
+
+If the task already has [a versioned example table and assigned cases](../bench/swarm/README.md#compare-assignments-before-work-starts),
+run this from the checkout you are assigning. List the participants in
+the same order as their assignments. Use a new task ID for each release.
+
+```sh
+python3 /path/to/cat/tools/delivery.py --task catalog-42 \
+  --participant feature --participant tests plan.json
+```
+
+Exit 1 gives one JSON line per recipient and affected partner. Send each
+line only to its `to` participant with their brief. The zero-based
+`selections` point into that person's own list. Agree on the expected
+behavior and keep the assigned inputs. Use the returned token for
+[receipt timing](../bench/swarm/README.md#measure-receipt-before-submission).
+The command does not send messages. Keep the roster, plan and checkout
+fixed through delivery. Rerun on a change. Exit 2 means the input could
+not be verified. Exit 0 emits nothing and means no declared disagreement
+was found. Continue all ordinary checks in every case.

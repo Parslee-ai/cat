@@ -76,3 +76,48 @@ def audit(task, roster, plan, base, records):
         else:
             outcomes[token] = "late"
     return outcomes
+
+
+def dispatch(task, roster, path, repo):
+    """Pin the host checkout and the actual plan file while preparing notices."""
+    import subprocess
+
+    def head():
+        return subprocess.check_output(
+            ["git", "-C", repo, "rev-parse", "--verify", "HEAD^{commit}"],
+            stderr=subprocess.PIPE,
+            text=True,
+        ).strip()
+
+    base = head()
+    raw = path.read_bytes()
+    plan = json.loads(raw)
+    messages = notices(task, roster, plan, base)
+    if head() != base or path.read_bytes() != raw:
+        raise ValueError("dispatch changed")
+    return [
+        dict(to=roster[msg["recipient"]], token=token, **msg)
+        for token, msg in messages.items()
+    ]
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--participant", action="append", required=True)
+    parser.add_argument("plan", type=Path)
+    args = parser.parse_args()
+    try:
+        out = dispatch(args.task, args.participant, args.plan, args.repo)
+    except (ValueError, OSError, subprocess.CalledProcessError, RecursionError):
+        print("inconclusive: check checkout, plan and participant order", file=sys.stderr)
+        sys.exit(2)
+    for notice in out:
+        print(json.dumps(notice))
+    sys.exit(1 if out else 0)

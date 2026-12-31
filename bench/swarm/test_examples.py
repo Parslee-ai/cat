@@ -186,3 +186,38 @@ class Delivery(unittest.TestCase):
         self.plan[2][0][1] = 500
         with self.assertRaises(ValueError):
             self.delivery.audit(*self.args, [send])
+
+    def test_dispatch_from_current_checkout(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            fixture(repo, "rust")
+            self.plan[0] = git(repo, "rev-parse", "HEAD").stdout.strip()
+            path = repo / "plan.json"
+            path.write_text(json.dumps(self.plan))
+            command = [
+                sys.executable, self.delivery.__file__, "--repo", tmp,
+                "--task", "round1", "--participant", "one",
+                "--participant", "two", "--participant", "three", str(path),
+            ]
+
+            def run(code):
+                p = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(p.returncode, code, p.stderr)
+                return list(map(json.loads, p.stdout.splitlines()))
+
+            rows = run(1)
+            self.assertEqual([r["to"] for r in rows], ["one", "two"])
+            self.assertNotIn("Rush", json.dumps(rows))
+            self.assertNotIn("two", json.dumps(rows[0]))
+            with patch.object(
+                Path, "read_bytes", side_effect=[path.read_bytes(), b"[]"]
+            ):
+                with self.assertRaises(ValueError):
+                    self.delivery.dispatch("round1", self.args[1], path, repo)
+            self.plan[2] = [[0], [1]]
+            path.write_text(json.dumps(self.plan))
+            self.assertEqual(run(0), [])
+            git(repo, "checkout", "--detach", "base")
+            self.assertEqual(run(2), [])
