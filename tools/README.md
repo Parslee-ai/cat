@@ -227,6 +227,10 @@ across worktrees. The index grows with observed changes. To reclaim space or
 recover a damaged database, discard the rank-v1 directory between runs.
 See the [history benchmark](../bench/swarm/README.md#ranking-index).
 
+Screening checks ancestry in its isolated Git repository. It walks up to
+4,096 commits outside the base together for all heads. A longer or failed
+walk falls back to checking ancestry as each head is needed.
+
 Use `--screen` to spend the top K slots on independent pairs whose individual
 heads merge cleanly with the base. The scan stops as soon as it fills the
 budget or runs out of pairs. It lists encountered ancestor pairs in `stacked`
