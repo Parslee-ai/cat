@@ -122,43 +122,47 @@ the same commit, and this time the output was kept:
   the busy Mac it took 8 and 4. That limit has since been removed: other lines
   already prove the hit.
 - One was a test of merge drivers that deletes the details of its own failure.
-  Its cause is not known.
+  Git reported that it could not run the driver at all. The test then passed 24
+  of 24 more runs. Its cause is not known.
 
 So every wrong reuse seen is of a check that also passes on the same inputs. In
 those cases the real run stopped a change that had broken nothing. That is an
 argument for accepting them, not a pass.
 
-## C#, 31 December 2026
+## C#, 31 December 2026: a first look
 
-One test project of B, built and run with `dotnet test`: 631 tests, about two
-minutes even when nothing needs compiling. The last 15 merges that changed any C#
-were replayed in order, at load 9 to 51. "Everything" kept its build output from
-one merge to the next, as a developer's checkout does.
+This is not scored against the criteria: it is one test project of B, and there
+is no fair race with B's own rules. The project has 631 tests that run and takes
+about two minutes with `dotnet test`, even when nothing needs compiling. The last
+15 merges that changed any C# were replayed in order, at load 9 to 51.
+"Everything" kept its build output from one merge to the next, as a developer's
+checkout does.
 
-| 14 merges after the first | Everything | CAT |
+| 14 merges after the first | Everything | CAT, entry shortened by hand |
 | --- | --- | --- |
-| Median time | 144 s | **1 s** |
+| Median time | 144 s | 1 s |
 | Slowest | 246 s | 167 s |
 | Total time | 2,176 s | 721 s |
 
-CAT reused 9 passes of 14 and none was wrong. B's own reuse rule, a list of paths
-people keep for all its API tests together, matched none of these 15. Over B's last 173 merges that changed C#,
-130 left this project's inputs alone. Processor time was not measured reliably,
-because the compiler and test runner are separate programs.
+- **The entry matters more than the tool.** This one began as what CAT saw, but a
+  person then left out folder listings made by a build guard, and the sandbox did
+  not enforce it. CAT's own entry runs unedited and enforced, but any file added
+  or removed under three large folders makes it run. By their changed files, CAT's
+  own entry would have been reused on 49 of B's last 173 C# merges and the
+  shortened one on 130. With CAT's own, the median merge still runs everything.
+- **B's own rules.** B picks tests by matching names, which also skips this
+  project on the merges where CAT reused it and that tool answered in time (4 of
+  9). It promises less: it says what it could not cover.
+- **Safety is barely tested.** CAT reused 9 passes and none was wrong, but every
+  real run passed, so there was nothing to hide. One planted fault was caught.
+  Noise was not measured, and 3 tests that need live services were skipped.
 
 **A gap people had missed.** Watching the suite showed it reads two documents and
-a deployment file outside every project it refers to. B's list had two of the
+a deployment file outside every project it refers to. B's CI skips its API tests
+when a list of paths kept by hand is unchanged, and that list had two of the
 three. Breaking the third fails a test, yet leaves B's key unchanged, so B would
-have reused an old pass and merged it. B's own check of that list misses it,
-since the file's name is put together while the test runs. CAT runs the suite
-again.
-
-Limits: one project, few merges. The entry was written from what CAT saw and then
-shortened by hand: folder listings made by a build guard were left out, and the
-sandbox did not enforce it. CAT's own entry has since run unedited and enforced,
-and its pass was reused, but any file added or removed under three large folders
-makes it run. By their changed files, it would have been reused on 49 of those
-173 merges, and the shortened one on 130.
+have reused an old pass. B's own check of the list misses it, since the file's
+name is put together while the test runs. CAT runs the suite again.
 
 ## What went wrong on the way
 
