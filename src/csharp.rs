@@ -237,8 +237,7 @@ pub fn read(text: &str) -> File {
     // For each open brace, whether it belongs to a namespace.
     let mut open: Vec<bool> = Vec::new();
     let mut namespace = false;
-    let mut extension_block = false;
-    let mut methods = BTreeSet::new();
+    let mut initializer = false;
     for (at, token) in tokens.iter().enumerate() {
         let before = at.checked_sub(1).and_then(|at| tokens.get(at));
         let after = tokens.get(at + 1);
@@ -266,7 +265,6 @@ pub fn read(text: &str) -> File {
                 let member = mark(before, b'.');
                 if !member && (mark(after, b'(') || mark(after, b'<')) {
                     file.labels.insert(name.to_lowercase());
-                    methods.insert(name.clone());
                 }
                 match name.as_str() {
                     "namespace" => namespace = true,
@@ -279,8 +277,14 @@ pub fn read(text: &str) -> File {
                     "assembly" | "module" if mark(before, b'[') && mark(after, b':') => {
                         file.global = true;
                     }
-                    "ModuleInitializer" => file.global = true,
-                    "extension" if mark(after, b'(') || mark(after, b'<') => extension_block = true,
+                    // These act on code that never names them. Behind a global
+                    // alias, the files using them can't be told apart.
+                    "ModuleInitializer"
+                    | "ModuleInitializerAttribute"
+                    | "InterceptsLocation"
+                    | "InterceptsLocationAttribute" => initializer = true,
+                    // Its operators and properties are used without a call.
+                    "extension" if mark(after, b'(') || mark(after, b'<') => file.global = true,
                     "this" if word(after).is_some() || mark(after, b'(') => {
                         // Back to the parenthesis it is in, past any attribute.
                         let mut depth = 0;
@@ -303,23 +307,48 @@ pub fn read(text: &str) -> File {
                         file.defines
                             .insert(text.split(',').next().unwrap_or_default().into());
                     }
-                    "GetExecutingAssembly" | "GetCallingAssembly" | "GetAssemblies" => {
+                    "GetTypes" | "DefinedTypes" | "ExportedTypes" | "Assemblies"
+                    | "DependencyContext"
+                        if !of_type(&tokens, at) =>
+                    {
+                        file.reflects = true;
+                    }
+                    "Load" | "LoadFrom" | "LoadFile"
+                        if member && at >= 2 && word(tokens.get(at - 2)) == Some("Assembly") =>
+                    {
                         file.reflects = true;
                     }
                     "GetType" if member && at >= 2 && word(tokens.get(at - 2)) == Some("Type") => {
                         file.reflects = true;
                     }
-                    "Assembly" if member && at >= 2 => inspect(&tokens, at, &mut file),
+                    "Assembly" | "Module" if member && at >= 2 => inspect(&tokens, at, &mut file),
+                    // `GetExecutingAssembly()`, `FromAssemblyOf<X>()` and the like.
+                    _ if name.contains("Assembl") && (mark(after, b'(') || mark(after, b'<')) => {
+                        let close = if mark(after, b'(') { b')' } else { b'>' };
+                        let named: Vec<String> = tokens[at + 2..]
+                            .iter()
+                            .take_while(|token| **token != Token::Mark(close))
+                            .filter_map(|token| word(Some(token)))
+                            .map(String::from)
+                            .collect();
+                        file.reflects |= named.is_empty();
+                        file.inspects.extend(named);
+                    }
                     _ => {}
                 }
             }
             Token::Mark(_) => {}
         }
     }
-    if extension_block {
-        file.extensions.extend(methods);
-    }
+    file.reflects |= initializer && file.global;
+    file.global |= initializer;
     file
+}
+
+/// Whether this asks something of `X.Assembly` or `X.Module`, which are read
+/// on their own and say which assembly it is.
+fn of_type(tokens: &[Token], at: usize) -> bool {
+    at >= 2 && matches!(word(tokens.get(at - 2)), Some("Assembly" | "Module"))
 }
 
 /// `typeof(X).Assembly` looks at the assembly holding X, and any other
@@ -438,11 +467,16 @@ mod tests {
             "static class E { static int Twice<T>(this T x) => F(this, 1); static void G([At(1)] this int y) { } }",
         );
         assert_eq!(file.extensions, set(&["Twice", "G"]));
-        assert!(
-            read("static class E { extension(int x) { int Half() => 1; } }")
-                .extensions
-                .contains("Half")
-        );
+        assert!(read("static class E { extension(int x) { int Half => 1; } }").global);
+        for hidden in [
+            "class A { [ModuleInitializer] void M() { } }",
+            "class A { [System.Runtime.CompilerServices.ModuleInitializerAttribute] void M() { } }",
+            "using Boot = N.ModuleInitializerAttribute; class A { [Boot] void M() { } }",
+        ] {
+            let file = read(hidden);
+            assert!(file.global && !file.reflects, "{hidden}");
+        }
+        assert!(read("global using Boot = N.ModuleInitializerAttribute;").reflects);
         assert!(read("global using X;").global);
         assert!(read("[assembly: X]").global);
         assert!(!read("using X; class A { }").global);
@@ -468,6 +502,20 @@ mod tests {
         assert!(read("class A { x = this.GetType().Assembly; }").reflects);
         assert!(read("class A { x = type.Assembly.GetTypes(); }").reflects);
         assert!(read("class A { x = info?.Assembly; }").reflects);
+        assert!(read("class A { x = found.GetTypes(); }").reflects);
+        assert!(read("class A { x = AppDomain.CurrentDomain.GetAssemblies(); }").reflects);
+        assert!(read("class A { x = Assembly.Load(\"Tests\"); }").reflects);
+        for scan in [
+            "class A { x = typeof(N.Program).Module.GetTypes(); }",
+            "class A { x.FromAssemblyOf<N.Program>(); }",
+            "class A { x = Assembly.GetAssembly(typeof(N.Program)); }",
+        ] {
+            let file = read(scan);
+            assert!(
+                !file.reflects && file.inspects.contains("Program"),
+                "{scan}"
+            );
+        }
         for harmless in [
             "a.Assembly != typeof(A).Assembly",
             "typeof(A).Assembly == a?.b.Assembly",

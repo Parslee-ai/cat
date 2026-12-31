@@ -14,12 +14,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// Methods the compiler calls for syntax that doesn't name them.
-const UNNAMED: [&str; 5] = [
+const UNNAMED: [&str; 17] = [
+    "Add",
+    "Cast",
+    "Deconstruct",
+    "GetAsyncEnumerator",
     "GetAwaiter",
     "GetEnumerator",
-    "GetAsyncEnumerator",
-    "Deconstruct",
-    "Add",
+    "GetPinnableReference",
+    "GroupBy",
+    "GroupJoin",
+    "Join",
+    "OrderBy",
+    "OrderByDescending",
+    "Select",
+    "SelectMany",
+    "ThenBy",
+    "ThenByDescending",
+    "Where",
 ];
 
 /// Less source than this left out saves less than arranging it costs.
