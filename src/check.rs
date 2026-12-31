@@ -138,6 +138,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
         .filter(|event| event.status == "fail")
         .map(|event| event.key.as_str())
         .collect();
+    let random = crate::record::fails_at_random(&past);
     let here = worktree();
     let usual: BTreeMap<&str, u64> = past
         .iter()
@@ -174,7 +175,8 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                         .as_ref()
                         .zip(store.as_ref())
                         .and_then(|((found, run), store)| {
-                            let failed = failed.contains(found.key.as_str());
+                            let failed = failed.contains(found.key.as_str())
+                                || random.contains(name.as_str());
                             answered(run, store, (root, &here), &found.key, failed)
                         });
                 let result = match reused {
@@ -197,6 +199,18 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     });
     let _ = std::fs::remove_dir_all(&folder);
     let done = done.into_inner().unwrap();
+    let named: Vec<&str> = checks.keys().map(String::as_str).collect();
+    let named: Vec<&str> = named
+        .into_iter()
+        .filter(|name| random.contains(name))
+        .collect();
+    if !named.is_empty() {
+        let _ = writeln!(
+            io::stdout(),
+            "always run, because they have passed and failed on the same inputs: {}",
+            named.join(", ")
+        );
+    }
     summarize(&done, start.elapsed().as_millis() as u64)
 }
 

@@ -2,7 +2,7 @@
 
 use crate::fingerprint::Parts;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const SCHEMA: u32 = 1;
 
@@ -78,4 +78,33 @@ pub struct Event {
     pub agreed: Option<bool>,
     /// The inputs could not be identified, so nothing was looked up or saved.
     pub unknown: bool,
+}
+
+/// Passes after which a check that failed at random is trusted again: it may
+/// have been repaired.
+const TRUSTED_AFTER: usize = 20;
+
+/// Checks that passed and failed on the same inputs. Their next pass says little
+/// about the next run, whatever the inputs.
+pub fn fails_at_random(events: &[Event]) -> HashSet<&str> {
+    let mut results: HashMap<(&str, &str), HashSet<&str>> = HashMap::new();
+    let mut passes_since: HashMap<&str, usize> = HashMap::new();
+    let ran = events
+        .iter()
+        .filter(|event| event.decision == "ran" && !event.key.is_empty());
+    for event in ran.filter(|event| ["pass", "fail"].contains(&event.status.as_str())) {
+        let check = event.check.as_str();
+        let seen = results.entry((check, event.key.as_str())).or_default();
+        if seen.insert(&event.status) && seen.len() == 2 {
+            passes_since.insert(check, 0);
+        } else if event.status == "pass" {
+            if let Some(passes) = passes_since.get_mut(check) {
+                *passes += 1;
+            }
+        } else if let Some(passes) = passes_since.get_mut(check) {
+            *passes = 0;
+        }
+    }
+    passes_since.retain(|_, passes| *passes < TRUSTED_AFTER);
+    passes_since.into_keys().collect()
 }

@@ -60,6 +60,10 @@ as `bin`, are then left out as its own work and listed under `skip`. A check may
 read those folders and nothing in them counts, so an edit made there by hand goes
 unnoticed.
 
+**Checks that fail at random.** A check that passed and failed on the same inputs
+is named and always runs, whatever its inputs, until it has passed 20 more times.
+CAT can only know this after seeing both; `--shadow` runs are how it finds out.
+
 **Holding a check to them.** With `enforce = true`, macOS refuses the command
 every other file of the repository, Git's index and history unless `tools` names
 them, and the network beyond this computer. A forgotten input is then refused

@@ -938,3 +938,36 @@ fn what_a_build_leaves_behind_is_not_an_input() {
     fs::write(repo.at("a/src/x"), "again").unwrap();
     assert!(check().contains("Renew"));
 }
+
+#[test]
+fn a_check_that_fails_at_random_is_named_and_runs_whatever_its_inputs() {
+    let repo = Repo::on_main();
+    let flag = repo.at("flag");
+    let toml = format!(
+        "[check.x]\nrun = \"test ! -e '{}'\"\nin = [\"src\"]\n",
+        flag.display()
+    );
+    fs::write(repo.at("a/cat.toml"), toml).unwrap();
+    let check = |options: &[&str]| {
+        let output = repo.tool("a").arg("check").args(options).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    check(&[]);
+    fs::write(&flag, "").unwrap();
+    check(&["--shadow"]);
+    fs::remove_file(&flag).unwrap();
+    // Other inputs, on which it has only passed.
+    fs::write(repo.at("a/src/x"), "other").unwrap();
+    for _ in 0..20 {
+        let text = check(&[]);
+        assert!(
+            text.contains("reused 0") && text.contains("always run"),
+            "{text}"
+        );
+    }
+    let text = check(&[]);
+    assert!(
+        text.contains("reused 1") && !text.contains("always run"),
+        "{text}"
+    );
+}
