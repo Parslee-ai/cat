@@ -3,7 +3,7 @@
 use crate::record::Event;
 use crate::store::Store;
 use crate::{
-    answer, answered, asked, identify, open_store, parse, worktree, Asked, Identified, Memo,
+    answer, answered, asked, identify_in, open_store, parse, worktree, Asked, Identified, Memo,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -16,7 +16,7 @@ use std::time::Instant;
 
 pub const FILE: &str = "cat.toml";
 /// Names the files through which `check` and each `run` it starts share what
-/// they know: the inputs are read once for all checks, not once for each.
+/// they know: the batch shares its initial input lookup across checks.
 pub const HANDOFF: &str = "CAT_TOOL_HANDOFF";
 /// Other work shares the machine, so using every processor is not the default.
 const JOBS: usize = 4;
@@ -140,7 +140,6 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
         .map(|event| event.key.as_str())
         .collect();
     let random = crate::record::fails_at_random(&past);
-    let here = worktree();
     let usual: BTreeMap<&str, u64> = past
         .iter()
         .filter(|event| event.decision == "ran")
@@ -170,7 +169,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                 // says why it could not.
                 let known = parse(&args[1..])
                     .ok()
-                    .and_then(|run| Some((identify(&run, root, &memo).ok()?, run)));
+                    .and_then(|run| Some((identify_in(&run, root, &memo, "").ok()?, run)));
                 let reused =
                     known
                         .as_ref()
@@ -181,7 +180,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
                             if failed {
                                 return None;
                             }
-                            answered(run, store, (root, &here), &found.key, position?)
+                            answered(run, store, root, &found.key, position?)
                         });
                 let result = match reused {
                     Some(event) => {
