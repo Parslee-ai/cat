@@ -138,3 +138,25 @@ faster rolling batches with zero mismatches.
 These are historical diffs, not independent live branches. Timing begins
 after resolving commits and excludes CLI startup, merge-base discovery,
 screening, builds and tests. The ranker is advisory.
+
+## Audit whether a group hides a smaller failure
+
+Run `python3 subsets.py` here with Rust and .NET 10 installed. It checks two
+budgets in each language. With two units available, three reservations fail
+only together. With one unit available, the first two fail together, but a
+third contribution frees one unit and the full group passes. Both outcomes
+matter if the first two can land before the third.
+
+For two to four trusted sibling heads, add `--all-subsets` to pairwise
+`replay.py`. Review each case separately. Every group of at least two heads
+runs in input order with the same base and individual controls. A failed
+combination requires a matching repeat. A larger failing group may contain a
+smaller failing group. Count unique defects separately. A merge conflict
+prevents checking that combination. Other orders, moving refs and runtime
+behavior outside the supplied check remain untested.
+
+By default the same base and individual checks share a run within this
+invocation. Use only with deterministic checks and fixed inputs. Compare
+with `--independent` to repeat controls per combination. Four heads require
+11 combinations plus controls and any repeats. Keep this exhaustive audit
+bounded and retain ordinary landing checks.

@@ -36,7 +36,7 @@ EDITS = {
 }
 
 
-def capacity(language):
+def capacity(language, masking=False):
     # Three independent reservations exceed a budget of two only together.
     if language == "rust":
         files = {
@@ -51,18 +51,32 @@ def capacity(language):
             name + ".cs": "class " + name + " { public const int Cost = 0; }"
             for name in ("Api", "Caller", "Other")
         }
-        files[
-            "Api.cs"
-        ] += " class Budget { const int Check = 1 / (Api.Cost + Caller.Cost + Other.Cost <= 2 ? 1 : 0); }"
-    return files, {
+        files["Api.cs"] += (
+            " class Budget { const int Check = 1 / (Api.Cost + Caller.Cost + Other.Cost <= 2 ? 1 : 0); }"
+        )
+    edits = {
         k: v.replace("Cost = 0", "Cost = 1").replace("usize = 0", "usize = 1")
         for k, v in files.items()
         if k != "lib.rs"
     }
 
+    if masking:
+        # Two reservations exceed one unit until a third change frees one.
+        for name in files:
+            files[name] = files[name].replace("<= 2", "<= 1").replace("usize", "i32")
+        for name in edits:
+            edits[name] = edits[name].replace("<= 2", "<= 1").replace("usize", "i32")
+            if name.lower().startswith("other"):
+                edits[name] = edits[name].replace("= 1;", "= -1;")
+    return files, edits
 
-def fixture(root, language, three=False):
-    files, edits = capacity(language) if three else (FILES[language], EDITS[language])
+
+def fixture(root, language, three=False, masking=False):
+    files, edits = (
+        capacity(language, masking)
+        if three or masking
+        else (FILES[language], EDITS[language])
+    )
     git(root, "init", "-q")
     for name, value in files.items():
         (root / name).write_text(value)

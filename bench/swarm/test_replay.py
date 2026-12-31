@@ -53,6 +53,32 @@ print('PASS')""",
         )
         self.assertEqual(len(data["runs"]), 8)
 
+    def test_full_pass_does_not_erase_failing_pair(self):
+        script = """from pathlib import Path
+if Path('caller.rs').read_text() and 'currency' in Path('api.rs').read_text() and not Path('other.rs').read_text():
+    print('FAIL limit')
+    exit(1)
+print('PASS')"""
+        for shared, count in [(True, 9), (False, 18)]:
+            result = self.run_checks(script, all_subsets=True, share=shared)
+            self.assertEqual(
+                [c["result"] for c in result["cases"]],
+                ["interaction", "pass", "pass", "pass"],
+            )
+            self.assertEqual(len(result["runs"]), count)
+
+    def test_last_control_required_for_whole_group(self):
+        result = self.run_checks(
+            """from pathlib import Path
+if Path('other.rs').read_text() and not Path('caller.rs').read_text() and 'currency' not in Path('api.rs').read_text():
+    print('FAIL alone')
+    exit(1)
+print('PASS')""",
+            all_subsets=True,
+        )
+        self.assertEqual(result["cases"][-1]["result"], "inconclusive-controls")
+        self.assertEqual(result["cases"][0]["result"], "pass")
+
     def test_no_proof(self):
         for command in ["pass", "print('FAIL E'); exit(1)", "exit(2)"]:
             data = self.run_checks(command)
