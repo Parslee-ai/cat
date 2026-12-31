@@ -177,3 +177,37 @@ invocation. Use only with deterministic checks and fixed inputs. Compare
 with `--independent` to repeat controls per combination. Four heads require
 11 combinations plus controls and any repeats. Keep this exhaustive audit
 bounded and retain ordinary landing checks.
+
+## Compare expectations before compiling
+
+A Rust change adds case-insensitive shipping aliases. Another author is
+adding boundary tests in C#. One table expects 750 cents for RUSH, the
+other expects zero. If both drafts already carry test examples as JSON,
+compare them when each author stages their work.
+
+```sh
+python3 tools/examples.py --draft ../aliases data/aliases.json \
+  --draft ../boundaries data/unknown.json
+```
+
+Each fixture is a nonempty array of triples. For example, compare
+`[["shipping.cents.v2","RUSH",750]]` with
+`[["shipping.cents.v2","RUSH",0]]`. Include configuration and units in
+the contract name. Inputs and outputs must be exact strings, integers,
+booleans or null. Each contract and input appears once per draft.
+Comparisons preserve case and type. The example reports
+`"conflicts": [[[0,0],[1,0]]]`. Each location gives the zero-based draft
+and row. The report omits the actual values.
+
+Use 2 to 32 distinct staged trees at the same parent in trusted worktrees
+of one repository. Paths are relative to the repository root. Git writes
+tree objects from the index. Unstaged changes are invisible. Recheck
+the recorded parent and trees at delivery. A change reversed between
+reads can go unseen.
+
+Exit 1 flags a disagreement for the authors to resolve. Exit 0 means
+overlap without a disagreement or no shared examples. Exit 2 means
+stale or inconclusive. This advisory checks declared expectations only.
+It cannot detect missing examples, validate implementations or determine
+which expectation is right. Keep the combined run and all ordinary gates.
+If creating these tables adds work, charge that time to the experiment.
