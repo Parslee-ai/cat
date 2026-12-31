@@ -971,3 +971,79 @@ fn a_check_that_fails_at_random_is_named_and_runs_whatever_its_inputs() {
         "{text}"
     );
 }
+
+/// Pause one worktree after the initial batch lookup and before the
+/// price check. The second worktree can now change what is known.
+fn while_queued(contradict: bool) {
+    use std::time::{Duration, Instant};
+    let repo = Repo::new();
+    let config = r#"
+[check.price]
+run = "grep -qw one src/x && test ! -f ../rejected"
+in = ["src"]
+[check.barrier]
+run = "touch ../ready || exit 1; i=0; while test ! -e ../release; do i=$((i+1)); test $i -lt 600 || exit 1; sleep 0.05; done"
+in = ["cat.toml"]
+"#;
+    for tree in ["a", "b"] {
+        fs::write(repo.at(&format!("{tree}/cat.toml")), config).unwrap();
+    }
+    if contradict {
+        fs::write(repo.at("b/src/x"), "other one").unwrap();
+        assert!(repo
+            .tool("b")
+            .args(["check", "price"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert!(repo
+        .tool("a")
+        .args(["check", "price"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let child = repo
+        .tool("a")
+        .args(["check", "--jobs", "1"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !repo.at("ready").exists() && start.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ready = repo.at("ready").exists();
+    let changed = if contradict {
+        fs::write(repo.at("rejected"), "").unwrap();
+        !repo
+            .tool("b")
+            .args(["check", "price", "--shadow"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    } else {
+        fs::write(repo.at("a/src/x"), "two").unwrap();
+        true
+    };
+    fs::write(repo.at("release"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        ready && changed && !output.status.success() && text.contains("FAIL  ran    price"),
+        "{text}"
+    );
+}
+
+#[test]
+fn queued_check_sees_a_later_edit() {
+    while_queued(false);
+}
+
+#[test]
+fn queued_check_sees_another_worktrees_shadow_failure() {
+    while_queued(true);
+}
