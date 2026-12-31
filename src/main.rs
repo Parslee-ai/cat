@@ -361,9 +361,11 @@ fn execute(run: &Run) -> ExitCode {
         .as_ref()
         .is_some_and(|record| random || is_mixed(record, failed_before));
     event.reason = match &stored {
-        Some(_) if random => "it has passed and failed on the same inputs, so it always runs \
-                              until it has passed often enough"
-            .into(),
+        Some(_) if random => {
+            "the same inputs have both passed and failed, so it always runs until it has \
+                              passed often enough"
+                .into()
+        }
         Some(_) if mixed => {
             "these inputs have both passed and failed, so they are never reused".into()
         }
