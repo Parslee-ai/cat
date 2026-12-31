@@ -41,6 +41,19 @@ impl Store {
         Ok(lock)
     }
 
+    /// Only contention should postpone a check. Other errors take the
+    /// usual run-without-reuse path.
+    pub fn batch_lock(&self, key: &str, retry: bool) -> Result<File, std::fs::TryLockError> {
+        if retry {
+            return self.lock(key).map_err(std::fs::TryLockError::Error);
+        }
+        let lock = self
+            .append(&format!("locks/{key}"))
+            .map_err(std::fs::TryLockError::Error)?;
+        lock.try_lock()?;
+        Ok(lock)
+    }
+
     fn append(&self, name: &str) -> io::Result<File> {
         File::options()
             .create(true)
