@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from draft import assess, fingerprint, rust_rows, dotnet_rows  # noqa: E402
+from draft import assess, fingerprint  # noqa: E402
+from exact import main, rust_rows, dotnet_rows  # noqa: E402
 
 
 class Draft(unittest.TestCase):
@@ -95,3 +96,96 @@ class Draft(unittest.TestCase):
             trx.write_text(changed)
             with self.assertRaises(ValueError):
                 dotnet_rows(trx, self.file, 1)
+
+    def test_exact_cli_requires_one_pass_per_name(self):
+        for language in ["rust", "csharp"]:
+            for rows, code in [
+                ([], 2),
+                ([("other", True)], 2),
+                ([("peer", True), ("peer", True)], 2),
+                ([("peer", False)], 1),
+                ([("peer", True)], 0),
+            ]:
+                with patch("exact.execute", return_value=rows):
+                    self.assertEqual(main([language, str(self.file), "peer"]), code)
+
+    def test_success_without_fresh_trx_is_inconclusive(self):
+        from subprocess import CompletedProcess
+
+        with patch("exact.subprocess.run", return_value=CompletedProcess([], 0)):
+            self.assertEqual(main(["csharp", str(self.file), "Suite.Peer"]), 2)
+
+    def test_two_worktrees_cannot_share_empty_success(self):
+        import os
+        import shutil
+        import subprocess
+
+        tool = os.environ.get("CAT_TEST_BINARY")
+        if not tool:
+            self.skipTest("set CAT_TEST_BINARY to the installed cat-tool")
+        a, b = self.path / "a", self.path / "b"
+        a.mkdir()
+
+        def run(*cmd):
+            subprocess.run(cmd, cwd=a, check=True, capture_output=True)
+
+        run("git", "init", "-q")
+        run(
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        )
+        run("git", "worktree", "add", "--detach", str(b))
+        (a / "suite.rs").write_text("#[test] fn present() {}")
+        run("rustc", "--test", "suite.rs", "-o", "suite")
+        # Reproduce a discovery failure that VSTest reports with exit status zero.
+        (self.path / "dotnet").write_text(
+            '#!/bin/sh\necho "No test is available"\nexit 0\n'
+        )
+        (self.path / "dotnet").chmod(0o755)
+        env = dict(
+            os.environ,
+            CAT_STORE=str(self.path / "store"),
+            PATH=str(self.path) + os.pathsep + os.environ["PATH"],
+        )
+        for tree in (a, b):
+            shutil.copy(Path(__file__).resolve().parents[2] / "tools/exact.py", tree)
+            if tree == b:
+                shutil.copy(a / "suite", b)
+            (tree / "cat.toml").write_text("""
+[check.empty]
+run = "echo empty >> ../calls && python3 exact.py rust suite missing"
+in = ["exact.py", "suite"]
+[check.discovery]
+run = "echo discovery >> ../calls && python3 exact.py csharp suite Suite.Missing"
+in = ["exact.py", "suite"]
+[check.valid]
+run = "echo valid >> ../calls && python3 exact.py rust suite present"
+in = ["exact.py", "suite"]
+""")
+            for key in ("empty", "discovery", "valid"):
+                result = subprocess.run(
+                    [tool, "check", key],
+                    env=env,
+                    cwd=tree,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, key == "valid", result)
+                self.assertEqual(
+                    "reused " + key in result.stdout,
+                    tree == b and key == "valid",
+                    result,
+                )
+        self.assertEqual(
+            (self.path / "calls").read_text().splitlines(),
+            ["empty", "discovery", "valid", "empty", "discovery"],
+        )

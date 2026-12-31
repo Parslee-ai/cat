@@ -68,6 +68,34 @@ cat-tool check --shadow    # run them all, and compare with what would be reused
 A check runs when one of its inputs differs from every pass on record, in any
 worktree. Otherwise its pass is reused, and the output says so.
 
+### Require the selected tests to pass
+
+A runner can exit successfully when it finds zero tests. A generic command
+check trusts that exit code. For named tests on trusted prebuilt bundles,
+copy [tools/exact.py](tools/exact.py) into your repository and run it
+**inside** the check so an empty result never becomes a shared pass.
+
+```toml
+[check.price_rust]
+run = "python3 tools/exact.py rust bundle/price_tests tests::price tests::discount"
+in = ["tools/exact.py", "bundle"]
+tools = ["python3 --version"]
+
+[check.price_csharp]
+run = "python3 tools/exact.py csharp bundle/Price.Tests.dll Price.Tests.Price Price.Tests.Discount"
+in = ["tools/exact.py", "bundle"]
+tools = ["python3 --version", "dotnet --info"]
+```
+
+Use Python 3.10+ and a self-contained bundle with all runtime dependencies.
+Tests run in a fresh temporary directory. Each distinct, non-parameterized
+name must pass exactly once. The helper checks the libtest summary or fresh
+VSTest TRX identities, assembly and counters. Missing reports, extra names,
+skips and partial selections fail the check. Changing the command separates
+it from earlier passes recorded using raw exit codes. Declare any additional
+inputs and environment settings. Keep independent verification separate
+when each participant needs a fresh execution.
+
 **Finding the inputs.** On macOS, let CAT write the entry:
 
 ```sh
