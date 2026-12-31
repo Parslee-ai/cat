@@ -63,3 +63,32 @@ To reproduce the higher-order compiler cases, run
 `python3 bench/swarm/fixture.py csharp three`. Each change reserves one
 of two available units. All pairs compile, but all three together exceed
 the budget. See the [pilot](../docs/swarm.md) for the outcome criteria.
+
+## Audit a landing
+
+Save one current JSON observation from the observer. Supply the immutable
+landing commit and the same trusted check, configuration and environment.
+
+```sh
+python3 tools/landing.py --repo /path/to/project --report observation.json \
+  --landing "$LANDING_SHA" -- /absolute/path/to/trusted-check
+```
+
+Set `LANDING_SHA` to the commit that actually landed. The audit compares
+its first parent and full Git tree against the proposed base and entire batch.
+It excludes a changed base or tree even if a smaller reproducer still fails.
+On an exact match it runs the check again on the landed commit, using the
+original checkout or object mode.
+
+| Status | Meaning | Exit |
+| --- | --- | --- |
+| consistent | Fresh pass matches a predicted pass | 0 |
+| consistent | Fresh failure matches a predicted failure | 1 |
+| disagreement | Different definite result, investigate before trusting predictions | 1 |
+| changed | Different base or tree, run the ordinary checks on the new candidate | 2 |
+| inconclusive | Missing, stale or unusable evidence | 2 |
+
+This is a retrospective comparison. It cannot authenticate reports, verify
+oracle identity, reconstruct toolchain state, prove that a notice arrived on
+time or detect defects outside the check. Record changed and inconclusive
+counts alongside agreement rates. Keep independent required gates in place.
