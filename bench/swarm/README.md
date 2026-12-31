@@ -252,3 +252,34 @@ that other objects, refs, history, the environment, time and outside
 services cannot affect the answer. The interface does not enforce purity.
 Sharing ends with this invocation. Keep separate audits, acceptance and
 release checks. The option cannot be used with batch or independent mode.
+
+## Follow the integrated outcome
+
+A rollback can undo two related submissions together. Looking for an exact
+reversal of the second submission alone misses the incident. Start with
+the first landing of the task and the **tree recorded at acceptance**.
+
+```sh
+python3 tools/follow.py --repo /path/to/repo --landing "$FIRST_COMMIT" \
+  --expected-tree "$ACCEPTED_TREE" --tip origin/main
+```
+
+Use a trusted local repository with continuous first-parent history from
+the landing's parent through a recent tip. The command pins both commits.
+It follows all changed paths including additions, deletions and modes
+for 168 hours after the landing, using committer times in seconds.
+`restoration` records the first simultaneous return to all pre-change
+entries and any earlier commits touching those paths. `max_restored`
+counts the largest simultaneous partial or complete return. The report
+also lists subsequent touches and explicit full-ID Git revert footers
+on first-parent commits. It omits file names, content and messages.
+
+Exit 2 means the window is still pending or the observation is
+inconclusive, including missing history, a mismatched tree or a backwards
+clock. An elapsed window returns 1 for a complete restoration or explicit
+revert, otherwise 0. Both require review. A tip timestamp is evidence
+about the supplied history only. Verify freshness separately. Examine
+second-parent messages, partial reversals, fixes made in place, related
+tasks, CI and user impact before attributing a failure. An intervening
+change may be unrelated. Count the integrated task once and charge repairs
+to it. The report cannot establish correctness or authorize release.
