@@ -29,9 +29,8 @@ jobs:
       - name: Check seven-day review of integrated outcomes
         run: python3 -m unittest discover -s bench/swarm -p 'test_follow.py'
       - name: Check concurrent admission and per-run CPU accounting
-        run: python3 -m unittest discover -s bench/swarm -p 'test_admit.py'
-      - name: Check original and peer test outcomes
-        run: python3 -m unittest discover -s bench/swarm -p 'test_draft.py'
+        working-directory: bench/swarm
+        run: python3 -m unittest test_admit test_cohort
       - name: Compare staged test examples
         run: python3 -m unittest discover -s bench/swarm -p 'test_examples.py'
       - name: Check build selection
@@ -40,6 +39,8 @@ jobs:
       - run: cargo test --locked --test csharp -- --ignored
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo install --locked --path . --root "$RUNNER_TEMP/cat"
+      - name: Verify named tests before another checkout can reuse a pass
+        run: CAT_TEST_BINARY="$RUNNER_TEMP/cat/bin/cat-tool" python3 -m unittest discover -s bench/swarm -p 'test_draft.py'
       - name: A second checkout reuses the first one's pass
         run: |
           export PATH="$RUNNER_TEMP/cat/bin:$PATH"

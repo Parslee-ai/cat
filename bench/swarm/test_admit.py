@@ -90,6 +90,38 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fingerprint(root)
 
+    def test_conflicting_test_identity_cannot_pass_for_either_consumer(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            artifact = root / "suite.dll"
+            artifact.write_bytes(b"suite")
+            args = SimpleNamespace(
+                root=root, artifact=artifact.name, language="csharp", timeout=10
+            )
+
+            def runner(cmd, **kwargs):
+                folder = next(
+                    arg.split(":", 1)[1]
+                    for arg in cmd
+                    if arg.startswith("--ResultsDirectory:")
+                )
+                (Path(folder) / "run.trx").write_text(f"""<TestRun>
+<TestDefinitions><UnitTest id="one"><TestMethod className="Suite" name="A" codeBase="{artifact}"/></UnitTest></TestDefinitions>
+<Results><UnitTestResult testId="one" testName="Suite.B" outcome="Passed"/></Results>
+<ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0"/></ResultSummary>
+</TestRun>""")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            self.ask("first", "Suite.A")
+            run, names = self.host.start()
+            self.ask("second", "Suite.A")
+            with patch("cohort.subprocess.run", side_effect=runner):
+                self.host.finish(run, verify(args, fingerprint(root), names))
+            self.assertEqual(
+                [e["id"] for e in self.events if e["status"] == "inconclusive"],
+                ["first", "second"],
+            )
+
     def test_bad_evidence(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
