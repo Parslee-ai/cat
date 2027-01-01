@@ -364,7 +364,7 @@ one checkout were taken as one run: 46 runs of at least 90 of the 103 checks, in
 checkouts, from 13:24 UTC on 31 December to 15:21 UTC on 1 January. Runs near a
 command of the two agents that build CAT naming that checkout were left out.
 
-| | Observed with CAT | Estimated without |
+| | With CAT, from its log | Estimated without |
 | --- | --- | --- |
 | 31 runs in which all 103 checks passed: median | **53 s** | 155 s |
 | their 90th percentile | 106 s | 181 s |
@@ -372,16 +372,16 @@ command of the two agents that build CAT naming that checkout were left out.
 | All 46 runs: median | 59 s | 153 s |
 | added up | 53 min | 119 min |
 
-- **Observed** is from the first check's start to the last one's end. CAT's own start,
-  a few seconds at most, is not in it.
+- **With CAT** is from the first logged check to the end of the last. CAT's start,
+  and its work before the first check and after the last, are not in it.
 - **Estimated** takes what each reused check took when it last ran, longest
   first, four at once.
 - **Reused:** 64% of the checks. 2,534 of these 3,016 reuses were of a pass that only other
   checkouts had run. Two of the 46 runs gained nothing. One was the first
   after an update of CAT, which reuses nothing older.
 - **Wrong reuse: none found.** On two nights every check also ran for real. In 77
-  cases there was a pass to compare with, and all agreed. No inputs ever both
-  passed and failed. But one fault could hide this: until 1 January, a check that
+  cases there was a pass to compare with, and all agreed. No logged
+  inputs both passed and failed. But one fault could hide this: until 1 January, a check that
   failed once and passed when CAT ran it again was reported as a pass (#78).
 - **What a reviewer corrected:** the first version of this table read the log's times as
   ends and not starts, and was 2 s too kind to CAT at the median.
