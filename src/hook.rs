@@ -71,10 +71,31 @@ fn commands(script: &str) -> Option<Vec<Vec<Word>>> {
                 heredocs.push((tabs, word.text));
                 at = next;
             }
+            // `> log`, `2>&1`, `&>> log`: what it names is not an argument.
+            b'<' | b'>' | b'&' => {
+                if bytes[at] == b'<' {
+                    all.last_mut()?.push(Word {
+                        start: at,
+                        text: "<".into(),
+                        quoted: None,
+                    });
+                }
+                while matches!(bytes.get(at), Some(b'<' | b'>' | b'&' | b'|')) {
+                    at += 1;
+                }
+                while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+                    at += 1;
+                }
+                at = word(script, at)?.1;
+            }
             _ => {
                 let (word, next) = word(script, at)?;
-                all.last_mut()?.push(word);
                 at = next;
+                // The `2` of `2> log`.
+                let stream = word.text.bytes().all(|byte| byte.is_ascii_digit());
+                if !(stream && matches!(bytes.get(at), Some(b'<' | b'>'))) {
+                    all.last_mut()?.push(word);
+                }
             }
         }
     }
@@ -88,10 +109,7 @@ fn word(script: &str, start: usize) -> Option<(Word, usize)> {
     let mut at = start;
     while let Some(&byte) = bytes.get(at) {
         match byte {
-            b' ' | b'\t' | b'\n' | b';' | b'|' | b')' => break,
-            // `2>&1` and `&>` belong to the word; any other `&` ends it.
-            b'&' if at == start || matches!(bytes[at - 1], b'>' | b'<') => text.push(byte),
-            b'&' => break,
+            b' ' | b'\t' | b'\n' | b';' | b'|' | b')' | b'&' | b'<' | b'>' => break,
             // A function, an array or a substitution.
             b'(' | b'`' => return None,
             b'$' if matches!(bytes.get(at + 1), Some(b'(' | b'\'' | b'"')) => return None,
@@ -103,7 +121,7 @@ fn word(script: &str, start: usize) -> Option<(Word, usize)> {
                 let length = script[at + 1..].find('\'')?;
                 let inner = &script[at + 1..at + 1 + length];
                 let next = bytes.get(at + length + 2);
-                if at == start && next.is_none_or(|byte| b" \t\n;|&)".contains(byte)) {
+                if at == start && next.is_none_or(|byte| b" \t\n;|&)<>".contains(byte)) {
                     quoted = Some((at + 1, inner.to_string()));
                 }
                 text.extend(inner.bytes());
@@ -128,7 +146,7 @@ fn word(script: &str, start: usize) -> Option<(Word, usize)> {
                     at += 1;
                 }
                 let next = bytes.get(at + 1);
-                if plain && open == start && next.is_none_or(|byte| b" \t\n;|&)".contains(byte)) {
+                if plain && open == start && next.is_none_or(|byte| b" \t\n;|&)<>".contains(byte)) {
                     quoted = Some((open + 1, script[open + 1..at].to_string()));
                 }
             }
@@ -197,6 +215,21 @@ fn wrappers(words: &[&str]) -> usize {
         .count()
 }
 
+/// Whether the words before `--` run what follows it, as a machine-wide lock
+/// does: `lock run -- dotnet test`.
+fn runs_the_rest(before: &[&str]) -> bool {
+    const TEXT: [&str; 9] = [
+        "echo", "printf", "grep", "rg", "git", "cat", "sed", "awk", "dotnet",
+    ];
+    let runs = |word: &&str| {
+        ["run", "exec"].contains(word) || word.ends_with(".sh") || word.ends_with(".py")
+    };
+    before
+        .first()
+        .is_some_and(|first| !TEXT.contains(&program(first)))
+        && before.iter().any(runs)
+}
+
 /// Whether a command may put work where others get it, or decide that it can go.
 fn lands(words: &[&str]) -> bool {
     const GIT: [&str; 10] = [
@@ -253,9 +286,8 @@ fn find(script: &str, base: usize, found: &mut Vec<usize>) -> Result<(), ()> {
         if words.first().is_some_and(unknown) || lands(words) {
             return Err(());
         }
-        // A wrapper such as a machine-wide lock: `lock run -- dotnet test`.
         let from = match words.iter().position(|word| *word == "--") {
-            Some(at) if words[0] != "dotnet" => at + 1 + wrappers(&words[at + 1..]),
+            Some(at) if runs_the_rest(&words[..at]) => at + 1 + wrappers(&words[at + 1..]),
             _ => 0,
         };
         let (rest, words) = (&rest[from..], &words[from..]);
@@ -365,6 +397,9 @@ mod tests {
         goes_at("bash -c \"cd $DIR && @dotnet test Api.Tests --filter Name~A\"");
         goes_at("python3 - <<'E'\nopen('dotnet test').write(\"it's $(odd)\")\nE\n@TEST");
         goes_at("cat <<-E > a\n\tx (\n\tE\n# isn't read\ngit diff --stat; @TEST");
+        goes_at("@TEST>log 2>&1; tail -3 <log");
+        goes_at("2>/dev/null rm -f log; A=1 @TEST 2>&1|tee log");
+        goes_at("bash scripts/tests.sh -- @TEST");
         goes_at("git status; git add -A; time env A=1 @TEST");
         goes_at("lock run -- timeout 60 @TEST; bash ./show.sh");
         goes_at("echo é; @dotnet test Api.Tests --filter=Name~A \\\n  -v q");
@@ -381,6 +416,14 @@ mod tests {
             "bash -c 'TEST && git push'",
             "lock run -- bash -c 'git commit -m x'; TEST",
             "TEST && /usr/bin/git commit -m x",
+            "TEST && git commit>log -m x",
+            "TEST && git commit>>log",
+            "TEST && >log git commit -m x",
+            "TEST && git 2>log commit -m x",
+            "TEST && git push&>log",
+            "TEST && git push&",
+            "TEST && ./land.sh>log",
+            "TEST && bash<script",
             "TEST && env git commit -m x",
             "TEST && env -u A B=1 /usr/bin/git push",
             "TEST && command git -C .. push",
@@ -407,6 +450,10 @@ mod tests {
             "",
             "echo 'TEST'",
             "echo dotnet test Api.Tests --filter A",
+            "echo -- TEST",
+            "echo run -- TEST",
+            "grep -rn x.sh -- TEST",
+            "dotnet test Api.Tests --no-build>log --filter A",
             "dotnet test Api.Tests",
             "dotnet test --filter A",
             "dotnet test App.sln --filter A",
