@@ -227,3 +227,60 @@ inference budgets. Record waiting time and duplicate CPU, missed interactions,
 incorrect reuse and total cost. Count independently accepted outcomes per
 hour that survive seven days of follow-up. A faster benchmark alone cannot
 establish that rate.
+
+## One build for four callers
+
+Four ready callers can need different test results from the same source.
+[Build once and run each selection separately](../tools/README.md#share-compilation-when-the-tests-differ)
+removed 12 of 16 builds per language while retaining all 16 test invocations.
+No test verdict was shared.
+
+Each pair used two slots on the same busy Mac. Direct callers built in
+separate worktrees and ran their own selections as slots opened. The other
+arm ran one build through CAT with a fresh store, then verified and tested
+four private copies. Shared went first on the initial and restore runs.
+Seconds below include command startup and output checks. Response sums
+the four times from submission to result. It measures waiting if all
+callers are blocked. Agents might do useful work while waiting.
+
+| Input | Direct CPU | Once CPU | Direct elapsed | Once elapsed | Direct response | Once response |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust initial | 26.16 | 9.24 | 12.77 | 9.36 | 34.26 | 35.92 |
+| Rust edit | 24.26 | 8.08 | 11.09 | 7.09 | 32.75 | 26.64 |
+| Rust fault | 28.69 | 10.60 | 13.14 | 9.99 | 38.57 | 37.77 |
+| Rust restore | 23.20 | 8.96 | 9.31 | 7.58 | 28.45 | 28.56 |
+| C# initial | 25.02 | 9.53 | 7.00 | 4.87 | 20.54 | 17.49 |
+| C# edit | 28.99 | 11.31 | 9.54 | 6.18 | 27.19 | 22.09 |
+| C# fault | 30.04 | 11.31 | 9.98 | 5.83 | 29.72 | 20.93 |
+| C# restore | 30.85 | 12.65 | 11.63 | 7.94 | 34.67 | 28.74 |
+
+Across the four pairs, Rust used 64.0% less CPU and finished 26.5% sooner.
+Summed response fell just 3.8% and rose in two pairs. C# used 61.0% less
+CPU, finished 34.9% sooner and cut summed response by 20.4%. Neither
+language reached a 30% reduction in summed response.
+
+The Rust run compiled a standalone module against 418 prebuilt libraries
+(1.93 GB) with line-table debug info. It ran 11 tests split 3/3/3/2.
+The C# run used a restored, primed Release analyzer project with build
+servers disabled, one MSBuild worker and one test per caller. Each pair
+used matching source, dependencies and test names. Both arms found the
+same nine Rust failures and one C# failure on the fault round. All other
+rounds passed. The first C# attempt returned inconclusive due to a
+temporary directory alias. After canonicalizing the path and re-priming,
+we repeated that pair. CI covers the alias and rejects incomplete results.
+
+CPU counts user and system time of reaped children. Direct C# also counts
+its Python driver. The shared command includes its Python process. Source
+staging, restore, preparing the dependency snapshot and deciding which
+requests qualify are outside the timer. Private workloads, four pairs and
+variable host load limit generalization. This measures advisory feedback
+only. A module check cannot see errors elsewhere in the crate.
+
+**When to skip it.** In a separate two-caller Rust prototype, scanning
+3.87 GB independently per caller almost doubled elapsed time. Even with
+one scan for four callers, that larger input raised summed response
+by 25%. Measure the full cost of preparing and reading inputs. If the
+host cannot establish an identical build cheaply, keep requests separate.
+No evidence here establishes how often live agents have compatible
+requests, how much productive time they regain or how many more correct
+changes they land. Keep normal integration checks and seven-day review.
