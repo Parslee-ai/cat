@@ -104,7 +104,7 @@ impl Store {
             copy(&root.join(file), &dir.join("outputs").join(file))?;
         }
         self.write_record(key, record)?;
-        self.prune(record)
+        self.prune(key, record)
     }
 
     /// Keys of a check's saved passes, oldest first. The log names them, so
@@ -122,14 +122,16 @@ impl Store {
     }
 
     /// Safe beside a reader: a reuse that loses its files runs the command.
-    /// The pass just saved is not in the log yet, so it is never removed.
-    fn prune(&self, record: &Record) -> io::Result<()> {
+    fn prune(&self, current: &str, record: &Record) -> io::Result<()> {
         let keep = if record.outputs.is_empty() {
             KEEP_BARE
         } else {
             KEEP
         };
-        let saved = self.saved(&record.check);
+        let mut saved = self.saved(&record.check);
+        // An earlier run can already name this key. Count the refreshed pass
+        // once, as the newest, even before its new event reaches the log.
+        saved.retain(|key| key != current);
         let extra = (saved.len() + 1).saturating_sub(keep);
         for key in &saved[..extra.min(saved.len())] {
             // An invalid one says "never reuse", which outlives its age.

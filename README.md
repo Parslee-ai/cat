@@ -298,8 +298,10 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
   New ones are closed to other accounts.
 - Every real run stays in the log, since later decisions rest on it. Past 4 MB,
   old reuses are added up, one line for each check, so `stats` still counts them.
-- CAT keeps the 50 newest passes of each check, or five when it has outputs. Removing the folder is always
-  safe.
+- CAT keeps the 50 newest passes of each check, or five when it has outputs.
+  A successful shadow run refreshes an existing pass in its slot. At capacity,
+  another checkout can still reuse all five sets of outputs. Removing the cache
+  folder is always safe.
 - Inputs and outputs must be inside the folder the command runs in.
 
 ## Does it work?
