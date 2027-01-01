@@ -21,6 +21,10 @@ pub const PROGRAM: &str = "program `";
 /// it belongs in the inputs, and may be built by the command itself.
 pub fn add_programs(root: &Path, text: &str, parts: &mut Parts) -> io::Result<()> {
     let mut seen = BTreeSet::new();
+    // Scripts name the same few programs over and over, and looking one up asks
+    // the system about every folder in PATH.
+    let mut asked = BTreeSet::new();
+    let anywhere = path_is_absolute();
     let mut texts = vec![text.to_string()];
     while let Some(text) = texts.pop() {
         for (folder, words) in commands(&text) {
@@ -34,7 +38,17 @@ pub fn add_programs(root: &Path, text: &str, parts: &mut Parts) -> io::Result<()
                     texts.extend(read_script(&file, true));
                 }
             }
-            let found = places.iter().find_map(|place| find_program(place, name));
+            let from = if anywhere && !name.contains('/') {
+                PathBuf::new()
+            } else {
+                folder
+            };
+            let elsewhere = !from.as_os_str().is_empty();
+            if !asked.insert((from.clone(), name.clone())) {
+                continue;
+            }
+            let found = find_program(&root.join(from), name)
+                .or_else(|| elsewhere.then(|| find_program(root, name)).flatten());
             let Some(file) = found.filter(|file| seen.insert(file.clone())) else {
                 continue;
             };
@@ -47,6 +61,11 @@ pub fn add_programs(root: &Path, text: &str, parts: &mut Parts) -> io::Result<()
         }
     }
     Ok(())
+}
+
+/// Whether a plain name means the same program in every folder.
+fn path_is_absolute() -> bool {
+    std::env::var_os("PATH").is_none_or(|all| std::env::split_paths(&all).all(|p| p.is_absolute()))
 }
 
 /// The file in `bash check.sh` or `. ./common.sh`.

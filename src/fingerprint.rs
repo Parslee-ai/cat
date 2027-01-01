@@ -330,11 +330,12 @@ pub fn find_program(root: &Path, name: &str) -> Option<PathBuf> {
     folders
         .iter()
         .flat_map(|folder| {
-            let file = root.join(folder).join(name);
-            let suffixed = root
-                .join(folder)
-                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-            [file, suffixed]
+            let suffix = std::env::consts::EXE_SUFFIX;
+            let suffixed = (!suffix.is_empty()).then(|| format!("{name}{suffix}"));
+            [Some(name.to_string()), suffixed]
+                .into_iter()
+                .flatten()
+                .map(|name| root.join(folder).join(name))
         })
         .find(starts)
 }
