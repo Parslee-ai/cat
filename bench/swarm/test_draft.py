@@ -108,6 +108,42 @@ class Draft(unittest.TestCase):
         with self.assertRaises(ValueError):
             case_inventory(path, self.file, ["S.M"])
 
+    def test_join_reviewed_inventories_before_vstest(self):
+        import hashlib
+        import json
+
+        a = self.path / "a.json"
+        b = self.path / "b.json"
+        digest = hashlib.sha256(self.file.read_bytes()).hexdigest()
+        x = ["S.M", "x", "S.M(1)"]
+        y = ["S.M", "y", "S.M(2)"]
+        z = ["S.N", "z", "S.N"]
+        a.write_text(json.dumps(dict(sha256=digest, cases=[x, y])))
+        command = [
+            "csharp", str(self.file), "S.M", "S.N",
+            "--cases", str(a), "--cases", str(b),
+        ]
+        with patch("exact.execute") as run:
+            for rows, sha in [
+                ([x, y, z], "wrong-assembly"),
+                ([x, z], digest),
+                ([x, y, ["S.M", "w", "S.M(3)"], z], digest),
+                ([x, ["S.M", "y", "S.M(9)"], z], digest),
+                ([["S.N", "x", "S.N"]], digest),
+                ([x, y], digest),
+                ([], digest),
+            ]:
+                b.write_text(json.dumps(dict(sha256=sha, cases=rows)))
+                self.assertEqual(main(command), 2)
+            run.assert_not_called()
+            b.write_text(json.dumps(dict(sha256=digest, cases=[y, z, x])))
+            run.return_value = [("S.M", True), ("S.N", True), ("S.M", True)]
+            self.assertEqual(main(command), 0)
+            run.assert_called_once_with(
+                "csharp", self.file, ["S.M", "S.N"], 120,
+                {key: (method, label) for method, key, label in [x, y, z]},
+            )
+
     def test_case_results_match_ids_labels_methods_and_executions(self):
         cases = {"a": ("S.M", "S.M(1)"), "b": ("S.M", "S.M(2)")}
         xml = f"""<TestRun><TestDefinitions>

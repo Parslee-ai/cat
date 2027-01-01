@@ -116,9 +116,28 @@ Totals include launch and shutdown.
 | CPU | 222.47 s | 127.22 s | -42.8% |
 
 The worker saved CPU. Parallel execution finished sooner overall.
-Keep parallel execution for latency-sensitive checks under these conditions.
-Combining selections manually may already remove the overlap. Keep independent
+Use the worker when its bundle checks are needed. Keep independent
 checks separate and exclude tests with unverified external inputs.
+
+### When both inventories are ready
+
+For compatible callers on one fixed build, [the standalone checker](../README.md#reuse-completed-c-test-groups-on-a-retry)
+accepts repeated `--cases` arguments. It requires both callers to agree
+on each shared method and runs the union once. It checks the assembly
+and exact case list. The host still needs to establish the runtime inputs.
+
+A [separate four-pair comparison](swarm-direct.csv) used a precombined
+list against two parallel standalone commands on the same workload.
+Total elapsed fell from 136.83 to 117.01 seconds (14.5%, faster in
+three pairs). CPU fell from 226.67 to 107.51 seconds (52.6%, lower in
+all four). This comparison excludes constructing the combined list.
+The [four-pair repeat](swarm-replicate.csv) reversed the order and passed
+both original lists to the new command, including the cost of combining
+them. Elapsed fell from 82.23 to 78.61 seconds (4.4%, faster in two pairs).
+CPU fell from 182.25 to 89.27 seconds (51.0%, lower in all four). Each
+combined run verified all 13 distinct cases. The dependable saving here
+is seven fewer case executions. Elapsed gains varied with host load.
+Compare within each series only.
 
 ## What would establish higher productivity?
 

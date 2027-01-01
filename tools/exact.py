@@ -34,7 +34,7 @@ def rust_rows(output, code):
     return [(name, status == "ok") for name, status in rows]
 
 
-def case_inventory(path, artifact, names, *, subset=False):
+def read_inventory(path):
     # Each reviewed row pins a method, VSTest ID and display name. A method
     # alone cannot tell us whether all of its data rows were discovered.
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -42,6 +42,7 @@ def case_inventory(path, artifact, names, *, subset=False):
         not isinstance(data, dict)
         or set(data) != {"sha256", "cases"}
         or not isinstance(data["cases"], list)
+        or not data["cases"]
     ):
         raise ValueError("invalid case inventory")
     cases = {}
@@ -56,6 +57,32 @@ def case_inventory(path, artifact, names, *, subset=False):
         if key in cases or not (label == method or label.startswith(method + "(")):
             raise ValueError("ambiguous case identity")
         cases[key] = (method, label)
+    return data["sha256"], cases
+
+
+def case_inventory(path, artifact, names, *, subset=False, additional=()):
+    digest = hashlib.sha256()
+    with artifact.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    cases = {}
+    methods = {}
+    for source in (path, *additional):
+        expected, rows = read_inventory(source)
+        if digest.hexdigest() != expected:
+            raise ValueError("inventory belongs to another assembly")
+        # A shared method must mean the same complete set to every caller.
+        # Simply unioning two incomplete lists could hide a disagreement.
+        groups = {}
+        for key, (method, label) in rows.items():
+            groups.setdefault(method, {})[key] = label
+            if key in cases and cases[key] != (method, label):
+                raise ValueError("conflicting case identity")
+        for method, group in groups.items():
+            if method in methods and methods[method] != group:
+                raise ValueError("conflicting cases for the same method")
+            methods[method] = group
+        cases.update(rows)
     if subset:
         # Validate the entire inventory before filtering. A duplicate ID
         # across methods must invalidate even a single-method request.
@@ -63,12 +90,6 @@ def case_inventory(path, artifact, names, *, subset=False):
         cases = {key: row for key, row in cases.items() if row[0] in selected}
     if {method for method, _ in cases.values()} != set(names):
         raise ValueError("inventory does not cover the selected methods")
-    digest = hashlib.sha256()
-    with artifact.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    if digest.hexdigest() != data["sha256"]:
-        raise ValueError("inventory belongs to another assembly")
     return cases
 
 
@@ -188,7 +209,10 @@ def main(argv=None):
     parser.add_argument("names", nargs="+")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument(
-        "--cases", type=Path, help="reviewed C# case inventory for this assembly"
+        "--cases",
+        type=Path,
+        action="append",
+        help="reviewed C# inventory for this assembly (repeat for compatible callers)",
     )
     args = parser.parse_args(argv)
     if args.cases and args.language != "csharp":
@@ -197,7 +221,13 @@ def main(argv=None):
         parser.error("supply distinct exact test names and a positive timeout")
     try:
         artifact = args.artifact.resolve(strict=True)
-        cases = case_inventory(args.cases, artifact, args.names) if args.cases else None
+        cases = (
+            case_inventory(
+                args.cases[0], artifact, args.names, additional=args.cases[1:]
+            )
+            if args.cases
+            else None
+        )
         rows = execute(args.language, artifact, args.names, args.timeout, cases)
     except (
         KeyError,
