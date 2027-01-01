@@ -535,7 +535,7 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
 
 fn concluded(plan: &Plan, code: Option<i32>) -> ExitCode {
     say!(
-        "cat-tool: the other {} files were not compiled, so this says nothing about them",
+        "cat-tool: the other {} files were not compiled. This slice leaves the ordinary test assembly untouched. Rebuild it before using --no-build.",
         plan.left_out.len()
     );
     exit(code)
