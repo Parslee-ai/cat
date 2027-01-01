@@ -503,3 +503,49 @@ The command does not send messages. Keep the roster, plan and checkout
 fixed through delivery. Rerun on a change. Exit 2 means the input could
 not be verified. Exit 0 emits nothing and means no declared disagreement
 was found. Continue all ordinary checks in every case.
+
+## Share compilation when the tests differ
+
+Use [build_once.py](build_once.py) when several callers are ready **now**
+and need different tests from the same build. The host must establish one
+trusted, frozen input snapshot, dependency set, build configuration,
+toolchain, environment and platform for all callers. Partition incompatible
+requests first. Different source edits, tests tied to an original checkout,
+or callers that need their own build side effects require separate builds.
+Never hold a ready request just to fill a group.
+
+From a trusted project, use a new private output directory for every batch.
+For example, with a standalone Rust test crate and two named tests, set
+CAT_TOOLS to this checkout's tools directory and run
+
+```sh
+printf '%s\n' '[{"id":"a","tests":["parsing"]},{"id":"b","tests":["sorting"]}]' > ready.json
+mkdir build-out
+python3 "$CAT_TOOLS/build_once.py" rust build-out suite ready.json --jobs 2 -- \
+  rustc --test lib.rs -o build-out/suite
+```
+
+For a restored C# test project with ordinary non-parameterized methods,
+use the fully qualified method names in the JSON file and run
+
+```sh
+python3 "$CAT_TOOLS/build_once.py" csharp fresh-out Example.Tests.dll ready.json --jobs 2 -- \
+  dotnet build Example.Tests.csproj --no-restore -o fresh-out
+```
+
+The command after `--` runs once. The host controls it and must ensure
+it produces current, self-contained outputs. An empty directory alone
+cannot establish input compatibility. Each request gets a verified private
+copy and working directory, even for identical selections. Shared external
+services and user state remain shared. Use trusted, independent tests only.
+No symlinks, special files or writes into the bundle are supported.
+
+Read JSON lines by unique request ID in completion order. Check that every
+expected ID arrived. The bundle digest identifies bytes, paths and modes,
+not build inputs. Exit 0 requires all selections to return `observed-pass`.
+Exit 1 indicates named failures with complete results. Exit 2 means
+incomplete evidence, including stale copies, timeouts, unexpected test
+identities or build errors. A failed build can produce no rows. Rerun
+uncertain requests independently. The default timeout is 120 seconds per
+test invocation. Bound the build via the host. Keep independent integration
+and release checks. See [measurements and limits](../docs/swarm-results.md#one-build-for-four-callers).
