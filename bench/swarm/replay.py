@@ -220,7 +220,17 @@ def batch(
                     result="no-interaction-to-check" if current else "stale",
                     elapsed=time.monotonic() - start,
                 )
-        cache = {(): (base, git(repo, "rev-parse", base + "^{tree}").stdout.strip())}
+        # When the fork is the base, Git would return the tip's tree.
+        # Preserve both synthetic parents for later merges and object checks.
+        direct = heads if "landing_base" in report else [
+            h for h, forks in remaining if forks == [base]
+        ]
+        names = [oid + "^{tree}" for oid in [base, *direct]]
+        trees = git(repo, "rev-parse", *names)
+        first, *tips = trees.stdout.splitlines()
+        cache = {(): (base, first)}
+        for head, tree in zip(direct, tips, strict=True):
+            cache[(head,)] = (combined_commit(repo, base, head, tree), tree)
 
         def compose(group):
             if group not in cache:

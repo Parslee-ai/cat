@@ -847,3 +847,22 @@ and 1.00 with reuse. The corresponding C# case took 1.40 and 0.88 seconds.
 The launch count regression runs in `test_history` with a cheap source
 check. The compiler measurements above used the fixture's real compilers
 in a separate run. Never reuse a control across different check inputs.
+
+### Skip merge calculations for unchanged control trees
+
+When the comparison base is an ancestor of an individual tip, its control
+tree is that tip's tree. CAT resolves those tree IDs together and keeps the
+synthetic commit with both parents. It still merges divergent controls and
+the combination. Run `python3 -m unittest test_batch` in `bench/swarm` to
+verify the two-tip case takes one merge calculation. Both controls and the
+combination still run alongside the base check. Two diverging tips still
+need all three merge calculations.
+
+In a paired replay of 47 Rust revisions and 11 C# syntax observations,
+Git merge calculations fell from 168 to 56. The 217 diagnostic executions
+in each arm produced identical verdicts. The Rust sequence took 26.41
+seconds before and 24.33 after. C# took 6.41 and 6.27 seconds respectively.
+On 29 additional Rust and C# observations, all 101 diagnostic executions
+in each arm matched again. Merge calculations fell from 87 to 29 but
+elapsed time barely changed (28.79 to 28.62 seconds). These are one-host
+source checks. No participant wait or live outcome rate was measured.
