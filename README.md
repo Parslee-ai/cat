@@ -45,6 +45,32 @@ to be possible: application code that searches every loaded assembly won't find
 the types that were left out. If a file changes during the run, the slice is
 tried again.
 
+### Without asking agents to remember
+
+`cat-tool hook` adds `cat-tool slice --` for them. Add it to Claude Code's
+settings, for one repository or for every session on a machine:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "cat-tool hook" }] }
+    ]
+  }
+}
+```
+
+It changes a shell command only when it can read all of it and finds one
+`dotnet test` with a named project and a `--filter`. It leaves alone a command
+that commits, pushes or runs something named for landing, releasing or
+deploying, one that tests an existing build with `--no-build`, and shell it
+can't read, such as loops and substitutions. It can't see inside a script.
+
+The agent is told what was added and that the pass covers only those tests. The
+hook makes no permission decision. Permission rules see the new command, so a
+rule allowing `dotnet test` needs one for `cat-tool slice -- dotnet test` too. To
+run a command as written, put `CAT_TOOL_HOOK=off` in front of it.
+
 ## A repository's checks
 
 List a repository's checks and what each one reads in `cat.toml`, at its top:
