@@ -132,3 +132,34 @@ public class WriteTests {
             )
             self.assertEqual(run("original", original[1]), [broken, write])
             self.assertEqual(run("trimmed", last), [write])
+
+            # Same assembly and adapter. A shared observation must carry
+            # the failed identity to both consumers, even alongside a pass.
+            from types import SimpleNamespace
+            from unittest.mock import patch
+            import build_once
+
+            args = SimpleNamespace(
+                root=root / "copies",
+                language="csharp",
+                artifact=dll.name,
+                timeout=90,
+                jobs=2,
+            )
+            requests = build_once.requests(
+                [
+                    dict(id=name, tests=[broken[0], write[0]], share_group="review")
+                    for name in ("one", "two")
+                ]
+            )
+            with patch.object(
+                build_once.exact, "execute", wraps=build_once.exact.execute
+            ) as execute:
+                results = list(
+                    build_once.run(args, ["cp", "-R", dll.parent, args.root], requests)
+                )
+            self.assertEqual(execute.call_count, 1)
+            self.assertEqual({r["id"] for r in results}, {"one", "two"})
+            for row in results:
+                self.assertEqual(row["status"], "failed")
+                self.assertEqual(row["failed"], [broken[0]])

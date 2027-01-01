@@ -253,7 +253,13 @@ class BuildOnce(unittest.TestCase):
             + ', "branch","-f","author","HEAD^"])'
             ".status().unwrap().success()); }"
         )
-        rows = self.invoke(["move_ref"], 2, pins=[pin])
+        rows = self.invoke(
+            ["move_ref", "move_ref"],
+            2,
+            pins=[dict(pin, share_group="one"), dict(share_group="one")],
+        )
+        self.assertEqual(rows[1]["status"], "observed-pass")
+        self.assertEqual(rows[0]["attempt"], rows[1]["attempt"])
         self.assertEqual(rows[0]["status"], "stale")
         self.assertIn("bundle", rows[0])
 
@@ -265,6 +271,53 @@ class BuildOnce(unittest.TestCase):
             [r["status"] for r in rows], ["observed-pass", "failed", "observed-pass"]
         )
         self.assertEqual(rows[1]["failed"], ["broken"])
+
+    def test_only_matching_opted_in_requests_share_execution(self):
+        marker = json.dumps(str(self.root / "starts"))
+        (self.root / "tests.rs").write_text(
+            "fn record() { use std::io::Write; let mut f = std::fs::OpenOptions::new()"
+            ".create(true).append(true).open(" + marker + ").unwrap();"
+            ' f.write_all(b"x").unwrap(); }'
+            "#[test] fn a() { record(); } #[test] fn b() { record(); }"
+        )
+        group = dict(share_group="one")
+        rows = self.invoke(
+            ["a", "a", "a", "a", "a", "b", "a", "a"],
+            0,
+            pins=[
+                group,
+                group,
+                {},
+                {},
+                dict(share_group="two"),
+                group,
+                dict(group, tests=["a", "b"]),
+                dict(group, tests=["b", "a"]),
+            ],
+        )
+        self.assertEqual((self.root / "starts").read_text(), "x" * 9)
+        self.assertEqual(
+            [r.get("attempt") for r in rows], ["0", "0", None, None, "4", "5", "6", "7"]
+        )
+
+    def test_shared_failure_and_incomplete_evidence_remain_visible(self):
+        rows = self.invoke(
+            ["broken", "broken", "absent", "absent", "changes", "changes"],
+            2,
+            pins=[dict(share_group="one")] * 6,
+        )
+        self.assertEqual(
+            [r["status"] for r in rows],
+            ["failed"] * 2 + ["inconclusive"] * 2 + ["stale"] * 2,
+        )
+        self.assertEqual([r["failed"] for r in rows[:2]], [["broken"], ["broken"]])
+
+    def test_invalid_sharing_group_rejected_before_build(self):
+        for value in [True, "", None, ["x"]]:
+            self.assertEqual(
+                self.invoke(["isolated"], 2, pins=[dict(share_group=value)]), []
+            )
+        self.assertFalse((self.root / "count").exists())
 
     def test_missing_and_modified(self):
         rows = self.invoke(["absent", "changes", "isolated"], 2)
@@ -314,7 +367,7 @@ class BuildOnce(unittest.TestCase):
             patch.object(tempfile, "tempdir", str(alias)),
             patch.object(build_once.exact, "execute", execute),
         ):
-            result = build_once.check(
-                args, build_once.fingerprint(out), dict(id="a", tests=["Group.Member"])
+            result = build_once.observe(
+                args, build_once.fingerprint(out), ["Group.Member"]
             )
         self.assertEqual(result["status"], "observed-pass")

@@ -609,8 +609,8 @@ python3 "$CAT_TOOLS/build_once.py" csharp fresh-out Example.Tests.dll ready.json
 
 The command after `--` runs once. The host controls it and must ensure
 it produces current, self-contained outputs. An empty directory alone
-cannot establish input compatibility. Each request gets a verified private
-copy and working directory, even for identical selections. Shared external
+cannot establish input compatibility. By default each request gets a verified
+private copy and working directory, even for identical selections. Shared external
 services and user state remain shared. Use trusted, independent tests only.
 No symlinks, special files or writes into the bundle are supported.
 
@@ -623,6 +623,36 @@ identities or build errors. A failed build can produce no rows. Rerun
 uncertain requests independently. The default timeout is 120 seconds per
 test invocation. Bound the build via the host. Keep independent integration
 and release checks. See [measurements and limits](../docs/swarm-results.md#one-build-for-four-callers).
+
+### Join identical advisory tests after one build
+
+When two ready callers explicitly accept one test observation, set the same
+`share_group` on their requests. Leave it out for independent checks, flaky
+tests, retries, side effects and release gates. The host chooses the group
+within one trusted batch. It must establish that these tests are deterministic
+and that neither caller needs an independent execution.
+
+```json
+[
+  {"id":"author","tests":["parsing"],"share_group":"preview"},
+  {"id":"helper","tests":["parsing"],"share_group":"preview"},
+  {"id":"audit","tests":["parsing"]}
+]
+```
+
+This runs two tests in separate copies. The first two requests share one
+attempt and the audit runs independently. A group name uses 1–96 ASCII
+letters, digits, dots, underscores or hyphens. Only identical **ordered**
+test lists in the same group join. Overlap, a superset or matching names
+in a different batch never qualify. No waiting to fill a group.
+
+The `attempt` field on grouped observations is the first participating
+request ID at execution time. It identifies one attempt within this batch,
+including inconclusive attempts. It cannot prove that a test started.
+Failures go to all participating callers. CAT checks each caller's branch
+pins separately before running and again before returning a pass. A stale
+caller can drop out while a fixed caller still gets the observation. Count
+one observation per attempt, even when several callers receive it.
 
 ### Drop obsolete requests before compilation
 

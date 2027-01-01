@@ -25,7 +25,12 @@ def requests(data, follow=None):
     for item in data:
         if not isinstance(item, dict):
             raise ValueError("expected a request")
-        extra = set(item) - {"id", "tests"}
+        if "share_group" in item and (
+            not isinstance(item["share_group"], str)
+            or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", item["share_group"])
+        ):
+            raise ValueError("expected a nonempty test sharing group")
+        extra = set(item) - {"id", "tests", "share_group"}
         if not {"id", "tests"} <= set(item):
             raise ValueError("expected id and tests")
         if extra and (
@@ -146,29 +151,42 @@ def obsolete(args, item):
     return None
 
 
-def check(args, digest, item):
-    if result := obsolete(args, item):
-        return result
-    names = item["tests"]
+def observe(args, digest, names):
     try:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve() / "bundle"
             shutil.copytree(args.root, root, symlinks=True)
             if fingerprint(root) != digest:
-                return dict(**item, status="stale")
+                return dict(status="stale")
             rows = exact.execute(
                 args.language, root / args.artifact, names, args.timeout
             )
             if fingerprint(root) != digest or fingerprint(args.root) != digest:
-                return dict(**item, status="stale")
+                return dict(status="stale")
             if sorted(n for n, _ in rows) != sorted(names):
                 raise ValueError("wrong test selection")
             failed = [n for n, ok in rows if not ok]
-            return dict(
-                **item, status="failed" if failed else "observed-pass", failed=failed
-            )
+            return dict(status="failed" if failed else "observed-pass", failed=failed)
     except (OSError, ValueError, KeyError, ET.ParseError, subprocess.SubprocessError):
-        return dict(**item, status="inconclusive")
+        return dict(status="inconclusive")
+
+
+def check_group(args, digest, group):
+    # A queued consumer can expire independently of its peers. No chosen
+    # leader owns the observation or supplies another request's branch pins.
+    results = []
+    current = []
+    for item in group:
+        if result := obsolete(args, item):
+            results.append((item, result))
+        else:
+            current.append(item)
+    if current:
+        evidence = observe(args, digest, current[0]["tests"])
+        if "share_group" in current[0]:
+            evidence["attempt"] = current[0]["id"]
+        results.extend((item, dict(**item, **evidence)) for item in current)
+    return results
 
 
 def run(args, command, items):
@@ -189,13 +207,26 @@ def run(args, command, items):
     digest = fingerprint(args.root)
     if not (args.root / args.artifact).is_file():
         raise ValueError("build did not produce the requested executable")
+    groups = {}
+    for item in ready:
+        key = (
+            (item["share_group"], tuple(item["tests"]))
+            if "share_group" in item
+            else item["id"]
+        )
+        groups.setdefault(key, []).append(item)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        jobs = {pool.submit(check, args, digest, item): item for item in ready}
+        jobs = [
+            pool.submit(check_group, args, digest, group) for group in groups.values()
+        ]
         for job in as_completed(jobs):
-            row = job.result()
-            if row["status"] == "observed-pass":
-                row = obsolete(args, jobs[job]) or row
-            yield dict(bundle=digest, **row)
+            for item, row in job.result():
+                if row["status"] == "observed-pass":
+                    if changed := obsolete(args, item):
+                        if "attempt" in row:
+                            changed["attempt"] = row["attempt"]
+                        row = changed
+                yield dict(bundle=digest, **row)
 
 
 def main(argv):
