@@ -9,10 +9,10 @@ use std::process::ExitCode;
 
 const PREFIX: &str = "cat-tool slice -- ";
 const OFF: &str = "CAT_TOOL_HOOK=off";
-const NOTICE: &str = "cat-tool put `cat-tool slice --` in front of this `dotnet test`, so it compiles only the test \
-files the filter needs. A pass covers only the tests asked for, and a mistake in any other test file goes unseen: \
-it shows an edit works, not that the change can land. To run the command as written, put `CAT_TOOL_HOOK=off` \
-in front of it.";
+const NOTICE: &str = "cat-tool put `cat-tool slice --` in front of this `dotnet test`. Its output says either \
+how many test files it compiled, or that it ran the command as it is. When it compiled only some, a pass covers \
+only the tests asked for, and a mistake in any other test file goes unseen: it shows an edit works, not that the \
+change can land. To run the command as written, put `CAT_TOOL_HOOK=off` in front of it.";
 
 /// One word of a command: where it starts, what it says, and its text and
 /// place when it is a single quoted string.

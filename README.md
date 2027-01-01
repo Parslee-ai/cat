@@ -66,8 +66,8 @@ that commits, pushes or runs something named for landing, releasing or
 deploying, one that tests an existing build with `--no-build`, and shell it
 can't read, such as loops and substitutions. It can't see inside a script.
 
-The agent is told what was added and that the pass covers only those tests. The
-hook makes no permission decision. Permission rules see the new command, so a
+The agent is told what was added, and that a narrowed pass covers only those
+tests. The hook makes no permission decision. Permission rules see the new command, so a
 rule allowing `dotnet test` needs one for `cat-tool slice -- dotnet test` too. To
 run a command as written, put `CAT_TOOL_HOOK=off` in front of it.
 
