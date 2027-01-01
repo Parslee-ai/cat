@@ -96,8 +96,8 @@ impl Store {
     /// other checks' results need not be read.
     fn saved(&self, check: &str) -> Vec<String> {
         let mut keys: Vec<String> = Vec::new();
-        for event in self.events() {
-            if event.check == check && event.decision == "ran" && event.status == "pass" {
+        for event in self.runs() {
+            if event.check == check && event.status == "pass" {
                 keys.retain(|key| *key != event.key);
                 keys.push(event.key);
             }
@@ -185,8 +185,20 @@ impl Store {
     }
 
     pub fn events(&self) -> Vec<Event> {
+        self.events_if(|_| true)
+    }
+
+    /// What was really run, which is all a decision rests on. Most of a long log
+    /// is reuses, and reading each of those costs more than many a check.
+    pub fn runs(&self) -> Vec<Event> {
+        // A quote inside a name is escaped, so no name can look like this.
+        self.events_if(|line| !line.contains("\"decision\":\"reused\""))
+    }
+
+    fn events_if(&self, wanted: impl Fn(&str) -> bool) -> Vec<Event> {
         let text = fs::read_to_string(self.root.join("events.jsonl")).unwrap_or_default();
         text.lines()
+            .filter(|line| wanted(line))
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect()
     }

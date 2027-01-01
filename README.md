@@ -231,8 +231,13 @@ own total. Commands too short to be listed are the likeliest cause.
 Results are `supported`, not `verified`. CAT knows only the inputs it was told
 about. It doesn't detect an undeclared file, network call, clock or random value.
 Of a tool, it reads the program's own file. A library beside it, or what a wrapper
-script starts, counts only if the version or a declared input shows it. Programs
-named inside a script or a `run` line count only when `tools` names them.
+script starts, counts only if the version or a declared input shows it. In a `run`
+line, or after `sh -c`, the first word of each command counts if it is a program
+outside the repository. One inside belongs in `in`. Programs that a script file
+starts count only when `tools` names them.
+
+If a command installs or replaces a program it uses, its result stands but is not
+saved. The next run with that program in place is.
 
 Start with `--shadow`: the command always runs, and CAT compares the outcome with
 what it would have reused. If the same inputs both pass and fail, in either

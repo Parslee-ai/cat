@@ -33,6 +33,9 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::Store;
 
+/// Starts the name of every dependency that is a program's own file.
+const PROGRAM: &str = "program `";
+
 /// Names kept in the log for each run. A branch can change thousands.
 const CHANGED_KEPT: usize = 20;
 
@@ -201,6 +204,13 @@ fn asked(run: &Run) -> Vec<Asked> {
             .iter()
             .map(|name| ("program", name.to_string(), Vec::new())),
     );
+    if let [shell, flag, script, ..] = &run.command[..] {
+        let shell = Path::new(shell).file_name().unwrap_or_default();
+        if (shell == "sh" || shell == "bash") && flag == "-c" {
+            let named = fingerprint::started_by(script);
+            asked.extend(named.into_iter().map(|name| ("started", name, Vec::new())));
+        }
+    }
     asked.extend(of("in", &run.inputs, skip));
     asked.extend(of("names", &run.names, skip));
     asked
@@ -214,11 +224,11 @@ fn answer(root: &Path, (kind, word, skip): &Asked) -> io::Result<Parts> {
             parts.insert(format!("tool `{word}`"), digest);
             parts.insert("version".into(), version);
         }
-        "program" => {
-            parts.insert(
-                format!("program `{word}`"),
-                fingerprint::program(root, word)?,
-            );
+        "program" | "started" => {
+            // Starting a missing one says what is wrong better than this can.
+            if let Some(digest) = fingerprint::program(root, word, *kind == "started")? {
+                parts.insert(format!("{PROGRAM}{word}`"), digest);
+            }
         }
         "names" => fingerprint::add_names(root, word, skip, &mut parts)?,
         _ => {
@@ -273,7 +283,7 @@ fn identify_in(run: &Run, root: &Path, memo: &Memo, folder: &str) -> io::Result<
             Some(Err(e)) => return Err(io::Error::other(e.clone())),
             None => answer(root, &ask)?,
         };
-        if ["tool", "program"].contains(&ask.0) {
+        if ["tool", "program", "started"].contains(&ask.0) {
             toolchain.extend(parts.remove("version"));
             program.append(&mut parts);
         } else {
@@ -340,7 +350,7 @@ fn exit(code: i32) -> ExitCode {
 
 /// Two reads can succeed together even when no real version passed.
 /// Decide before comparing a shadow, assigning blame or recording a pass.
-fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
+fn observe(run: &Run, root: &Path, before: &Identified, event: &mut Event) -> Ran {
     let mut ran = spawn(run);
     event.ran_ms = ran.ms;
     event.status = ran.status.into();
@@ -348,7 +358,16 @@ fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
         return ran;
     }
     event.reason = match identify(run, root) {
-        Ok(current) if current.key == event.key => return ran,
+        Ok(current) if current.key == before.key => return ran,
+        Ok(current) if only_programs_differ(before, &current) => {
+            // Such as one that installs its tools first. The answer stands for
+            // whoever asked, but which program gave it is not known.
+            event.reason = "a program it uses was installed or replaced while it ran".into();
+            event.key.clear();
+            event.unknown = true;
+            say!("cat-tool: {} not saved: {}", run.check, event.reason);
+            return ran;
+        }
         Ok(_) => "an input changed while it ran".into(),
         Err(e) => format!("inputs could not be checked again: {e}"),
     };
@@ -364,6 +383,17 @@ fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
         ran.code = 2;
     }
     ran
+}
+
+fn only_programs_differ(before: &Identified, after: &Identified) -> bool {
+    let rest = |found: &Identified| -> Parts {
+        let parts = found.program.iter();
+        parts
+            .filter(|(name, _)| !name.starts_with(PROGRAM))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    };
+    before.inputs == after.inputs && rest(before) == rest(after)
 }
 
 /// A run whose result could not be identified or stored still runs.
@@ -425,10 +455,10 @@ fn execute(run: &Run) -> ExitCode {
                 // Run on the new inputs, but never reuse or publish under
                 // the lock for the old ones.
                 drop(lock);
-                event.key = current.key;
+                event.key.clone_from(&current.key);
                 event.reason = "inputs changed before execution, running without saving".into();
                 say!("cat-tool: {} {}", run.check, event.reason);
-                let ran = observe(run, &root, &mut event);
+                let ran = observe(run, &root, &current, &mut event);
                 event.key.clear();
                 log(&store, &event);
                 return exit(ran.code);
@@ -436,7 +466,7 @@ fn execute(run: &Run) -> ExitCode {
             Err(e) => return run_unsaved(run, &e),
         }
     }
-    let events = store.events();
+    let events = store.runs();
     let failed_before = events
         .iter()
         .any(|event| event.key == key && event.status == "fail");
@@ -472,7 +502,7 @@ fn execute(run: &Run) -> ExitCode {
         },
     };
     say!("cat-tool: {} running: {}", run.check, event.reason);
-    let ran = observe(run, &root, &mut event);
+    let ran = observe(run, &root, &found, &mut event);
     if event.unknown {
         log(&store, &event);
         return exit(ran.code);

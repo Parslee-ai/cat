@@ -1412,3 +1412,65 @@ fn equal_size_preserved_mtime_cannot_hide_a_failure() {
     );
     assert_eq!(repo.runs(), 3);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_program_named_in_a_run_line_counts_unless_the_repository_holds_it() {
+    let repo = Repo::new();
+    let path = format!(
+        "{}:{}:{}",
+        repo.at("a/bin").display(),
+        repo.at("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let check = || {
+        let done = repo.tool("a").env("PATH", &path).arg("check").output();
+        let done = done.unwrap();
+        let text = String::from_utf8(done.stdout).unwrap();
+        (done.status.success(), text)
+    };
+    let declare = |run: &str| {
+        let text = format!("[check.lint]\nrun = \"{run}\"\nin = [\"src\"]\n");
+        fs::write(repo.at("a/cat.toml"), text).unwrap();
+    };
+    program(&repo.at("bin/lint"), "exit 0");
+    declare("lint src");
+    assert!(check().1.contains("ran"));
+    assert!(check().1.contains("reused"));
+    program(&repo.at("bin/lint"), "exit 1");
+    assert!(!check().0, "the replaced program was not run");
+
+    // Built by the check itself, and different each time.
+    program(&repo.at("a/bin/own"), "exit 0");
+    declare("echo \\\"# $$\\\" >> bin/own; own");
+    assert!(check().1.contains("ran"));
+    assert!(check().1.contains("reused"));
+}
+
+/// Installing a tool first is ordinary, and must not turn a pass into a failure.
+#[cfg(unix)]
+#[test]
+fn a_check_that_installs_its_program_passes_and_is_saved_once_it_is_there() {
+    let repo = Repo::new();
+    fs::create_dir_all(repo.at("bin")).unwrap();
+    program(&repo.at("made"), "exit 0");
+    let path = format!(
+        "{}:{}",
+        repo.at("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let run = || {
+        let script = "test -e ../bin/own || cp ../made ../bin/own; own";
+        let mut command = repo.tool("a");
+        command
+            .env("PATH", &path)
+            .args(["run", "own", "--in", "src"]);
+        command.args(["--", "sh", "-c", script]).output().unwrap()
+    };
+    let first = run();
+    assert!(first.status.success(), "{}", said(&first));
+    assert!(said(&first).contains("not saved"), "{}", said(&first));
+    assert!(run().status.success());
+    let third = run();
+    assert!(said(&third).contains("reused"), "{}", said(&third));
+}
