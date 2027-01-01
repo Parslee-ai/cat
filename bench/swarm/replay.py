@@ -30,7 +30,7 @@ def snapshot(repo, ref):
     ).stdout.strip()
 
 
-def check_tree(repo, oid, command, timeout, objects, tree=None):
+def check_tree(repo, oid, command, timeout, objects, tree=None, *, fmt):
     start = time.monotonic()
     with tempfile.TemporaryDirectory(dir=repo.parent) as scratch:
         # Only run trusted inputs. Keep each check's index, files and outputs private.
@@ -46,7 +46,6 @@ def check_tree(repo, oid, command, timeout, objects, tree=None):
         else:
             # Give each concurrent checkout its own Git metadata. Only the
             # object database is shared, read-only through alternates.
-            fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
             git(scratch, "init", "--quiet", "--object-format=" + fmt)
             (Path(scratch) / ".git/objects/info/alternates").write_text(
                 str(repo.resolve() / "objects") + "\n"
@@ -82,14 +81,25 @@ def check_tree(repo, oid, command, timeout, objects, tree=None):
 def borrow_objects(repo, source):
     # Historical PR tips may still exist locally after their refs disappear.
     # Read objects directly, write every synthetic tree only in scratch.
-    object_dir = git(
-        source, "rev-parse", "--path-format=absolute", "--git-path", "objects"
-    ).stdout.removesuffix("\n")
+    # Every private checkout borrows from this same object store. Read
+    # its storage format once, without splitting paths on whitespace.
+    fmt, object_dir = (
+        git(
+            source,
+            "rev-parse",
+            "--show-object-format",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        )
+        .stdout.removesuffix("\n")
+        .split("\n", 1)
+    )
     if "\n" in object_dir:
         raise ValueError("unsupported object path")
-    fmt = git(source, "rev-parse", "--show-object-format").stdout.strip()
     git(repo.parent, "init", "--quiet", "--bare", "--object-format=" + fmt, str(repo))
     (repo / "objects/info/alternates").write_text(object_dir + "\n")
+    return fmt
 
 
 def combine(repo, a, b):
@@ -173,7 +183,7 @@ def batch(
     report = dict(schema=1, base=base, heads=heads, objects=objects, cases=[])
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
-        borrow_objects(repo, source)
+        fmt = borrow_objects(repo, source)
         for head in heads:
             # An already included head is itself the unique best common
             # ancestor. A disconnected history still fails the command.
@@ -232,12 +242,12 @@ def batch(
             commit, tree = candidate
             if obsolete():
                 return dict(case, result="stale")
-            run = check_tree(repo, commit, command, timeout, objects)
+            run = check_tree(repo, commit, command, timeout, objects, fmt=fmt)
             case.update(tree=tree, result=run["verdict"], runs=[run])
             if run["verdict"].startswith("fail:") and len(group) > 1:
                 if obsolete():
                     return dict(case, result="stale")
-                repeat = check_tree(repo, commit, command, timeout, objects)
+                repeat = check_tree(repo, commit, command, timeout, objects, fmt=fmt)
                 case["runs"].append(repeat)
                 if repeat["verdict"] != run["verdict"]:
                     case["result"] = "inconclusive-repeat"
@@ -396,7 +406,7 @@ def replay(
         raise ValueError("positive jobs and timeout and an oracle command required")
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
-        borrow_objects(repo, source)
+        fmt = borrow_objects(repo, source)
         if onto:
             controls, ancestry = landing_controls(repo, base, heads)
         else:
@@ -423,6 +433,7 @@ def replay(
                             timeout,
                             objects,
                             trees.get(oid),
+                            fmt=fmt,
                         )
                     )
                     if not fresh:

@@ -1,0 +1,13 @@
+language,scenario,pair,first,compiler_calls_each,git_before,git_after,seconds_before,seconds_after,cpu_before,cpu_after
+rust,compatible,0,before,5,34,28,1.74216,1.296022,1.640446,1.373023
+rust,compatible,1,after,5,34,28,1.410089,1.65151,1.487134,1.373418
+rust,compatible,2,before,5,34,28,1.353542,1.347607,1.484831,1.382501
+rust,compatible,3,after,5,34,28,1.553663,1.647304,1.531479,1.393
+rust,diagnosis,4,before,9,50,40,4.020326,3.414291,2.479653,2.273559
+rust,diagnosis,5,after,9,50,40,3.062039,3.041718,2.474646,2.299908
+csharp,compatible,0,before,5,34,28,4.669801,4.368745,3.730256,3.542286
+csharp,compatible,1,after,5,34,28,4.905801,4.295253,3.671641,3.56217
+csharp,compatible,2,before,5,34,28,4.110986,3.906732,3.585766,3.543165
+csharp,compatible,3,after,5,34,28,3.838865,3.292423,3.622398,3.481984
+csharp,diagnosis,4,before,9,50,40,5.622053,4.753704,6.164764,6.164428
+csharp,diagnosis,5,after,9,50,40,3.88422,4.293908,4.992927,5.655277

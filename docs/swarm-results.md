@@ -444,3 +444,42 @@ python3 dispatch_budget.py --first-failure --pairs 4 > /tmp/first-failure.jsonl
 This exercises one scripted failure pattern per language. It cannot show
 how often reservations are known, whether an author acted on a notice,
 how long a real repair takes or how many changes survive review.
+
+### Reuse repository metadata even when all changes fit
+
+Each private checkout in a batch uses the same Git object store. CAT now
+asks for the storage format alongside the object path once. It still
+creates a separate index, working tree and Git directory for every run.
+It keeps the checks for moving branches and repeats a combined failure
+in a fresh checkout.
+
+On the three-author fixture, counting calls through the replay driver's
+Git helper with pinned commits gave the following results in both Rust
+and C#. These counts cover one batch before any repair.
+
+| Batch | Git invocations before → after | Compiler invocations before → after |
+| --- | ---: | ---: |
+| Compatible | 34 → 28 | 5 → 5 |
+| Conflict with diagnosis | 50 → 40 | 9 → 9 |
+
+This removes one separate query during setup and one per checkout.
+Object-only checks already avoid creating checkouts. The change applies
+to both arms of the dispatch comparison and gives no additional credit
+to early warnings. The [regression](../bench/swarm/test_batch.py) checks
+one shared lookup and private Git metadata for both SHA-1 and SHA-256
+repositories. Run it from the repository root with
+
+```sh
+cd bench/swarm
+python3 -m unittest test_batch.LandingTest.test_format_is_read_once_for_private_checkouts
+```
+
+[Paired observations](batch-format.csv) compare the replay driver at
+4712120 with this change on one busy Mac. Each pair uses the same pinned
+commits, two slots and the compiler oracle from repair.py. Run order
+alternates. All case trees, verdicts and compiler receipts matched.
+Across four compatible pairs per language, elapsed totals fell 1.9% for
+Rust and 9.5% for C#. Across two diagnosis pairs each, CPU time including
+the driver and children fell 7.7% for Rust and **rose 5.9% for C#**.
+Other tests ran concurrently. Use the invocation counts to assess
+eliminated work. These samples cannot establish live throughput.
