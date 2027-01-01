@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TOOL = Path(__file__).resolve().parents[2] / "tools/build_once.py"
@@ -83,6 +84,102 @@ class BuildOnce(unittest.TestCase):
         )
         self.assertEqual(p.returncode, code, p.stderr)
         return sorted(map(json.loads, p.stdout.splitlines()), key=lambda r: r["id"])
+
+    def test_queue_stops_after_submitter_exit(self):
+        for stage in ("queue", "lookup"):
+            with self.subTest(stage=stage):
+                self.orphan(stage)
+
+    def orphan(self, stage):
+        # The launcher survives the CAT parent, as a real queue can.
+        wait = """
+from pathlib import Path
+import time
+Path("waiting").touch()
+for _ in range(1500):
+    if Path("released").exists():
+        break
+    time.sleep(0.01)
+else:
+    raise TimeoutError
+"""
+        launcher = (
+            (wait if stage == "queue" else "")
+            + """
+from pathlib import Path
+import subprocess, sys
+result = subprocess.run(sys.argv[1:])
+Path("returned").write_text(str(result.returncode))
+"""
+        )
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            root = Path(tmp)
+            item = dict(id="one", tests=["isolated"])
+            pr = []
+            if stage == "lookup":
+                item["pr_head"] = "a" * 40
+                pr = ["--open-pr", "org/app/12"]
+                self.github()
+                gh = self.root / "gh"
+                gh.write_text(
+                    gh.read_text().replace(
+                        "echo read", f"{sys.executable} hold.py || exit 1\necho read"
+                    )
+                )
+                (root / "hold.py").write_text(wait)
+            (root / "requests").write_text(json.dumps([item]))
+            queue = json.dumps([sys.executable, "-c", launcher])
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    TOOL,
+                    "rust",
+                    "out",
+                    "suite",
+                    "requests",
+                    *pr,
+                    "--queue",
+                    queue,
+                    "--",
+                    sys.executable,
+                    "-c",
+                    "open('built','w').close()",
+                ],
+                cwd=root,
+                env=dict(
+                    os.environ,
+                    TMPDIR=tmp,
+                    PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as parent:
+                try:
+                    for _ in range(500):
+                        if (root / "waiting").exists():
+                            break
+                        self.assertIsNone(parent.poll())
+                        time.sleep(0.01)
+                    self.assertTrue((root / "waiting").exists())
+                finally:
+                    parent.terminate()
+                    parent.wait(timeout=5)
+                    (root / "released").touch()
+                # The launcher inherits stderr. EOF confirms callback exit.
+                _, err = parent.communicate(timeout=20)
+            self.assertFalse((root / "built").exists())
+            self.assertTrue((root / "returned").exists(), err)
+            self.assertNotEqual((root / "returned").read_text(), "0")
+
+    def test_queue_preserves_stale_row_when_fixed_build_fails(self):
+        rows = self.invoke(
+            ["isolated", "broken"],
+            2,
+            pins=[self.branch()],
+            command="raise SystemExit(1)",
+            queue=MOVE + LAUNCH,
+        )
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("0", "stale")])
 
     def test_queue_drops_last_preview_at_dispatch(self):
         pin = self.branch()

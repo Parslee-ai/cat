@@ -1,6 +1,7 @@
 """Build one trusted test bundle for ready callers, then test private copies."""
 
 import argparse
+import errno
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
@@ -265,10 +266,37 @@ def partition(args, items, *, check_pr):
     return ready, rejected
 
 
+def lock_owner(file):
+    # Only the submitter keeps this descriptor open. Launchers do not inherit
+    # it, and process exit releases it even on an unhandled signal.
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def require_owner(folder):
+    with (folder / "owner").open("r+b") as file:
+        try:
+            lock_owner(file)
+        except BlockingIOError:
+            return
+        except PermissionError as error:
+            if os.name == "nt" and error.errno == errno.EACCES:
+                return
+            raise
+    raise SystemExit("CAT submitter exited before build dispatch")
+
+
 def dispatch(folder, command):
     # The queue must invoke us exactly once in the original workspace.
     with (folder / "started").open("x"):
         pass
+    require_owner(folder)
     data = json.loads((folder / "input").read_bytes())
     if Path.cwd() != Path(data["cwd"]):
         raise ValueError("queue changed working directory")
@@ -281,9 +309,12 @@ def dispatch(folder, command):
     )
     require_empty(args.root)
     ready, rejected = partition(args, data["items"], check_pr=True)
+    (folder / "rejected").write_text(json.dumps(rejected))
     if ready:
+        # A branch projection or network query can outlive the submitter.
+        require_owner(folder)
         subprocess.run(command, check=True, stdout=sys.stderr)
-    (folder / "finished").write_text(json.dumps(rejected))
+    (folder / "finished").touch()
 
 
 def queued_build(args, command, items):
@@ -297,19 +328,26 @@ def queued_build(args, command, items):
             pr=args.open_pr,
         )
         (folder / "input").write_text(json.dumps(data))
-        subprocess.run(
-            [
-                *args.queue,
-                sys.executable,
-                Path(__file__).resolve(),
-                "--dispatch",
-                folder,
-                *command,
-            ],
-            check=True,
-            stdout=sys.stderr,
-        )
-        return json.loads((folder / "finished").read_bytes())
+        with (folder / "owner").open("x+b") as owner:
+            lock_owner(owner)
+            launcher = subprocess.run(
+                [
+                    *args.queue,
+                    sys.executable,
+                    Path(__file__).resolve(),
+                    "--dispatch",
+                    folder,
+                    *command,
+                ],
+                stdout=sys.stderr,
+            )
+        # A failed compiler does not undo an earlier admission decision.
+        rejected = json.loads((folder / "rejected").read_bytes())
+        yield from rejected
+        launcher.check_returncode()
+        if not (folder / "finished").is_file():
+            raise ValueError("queue returned without completing the build")
+        return rejected
 
 
 def run(args, command, items):
@@ -322,8 +360,7 @@ def run(args, command, items):
     if not ready:
         return
     if queue:
-        rejected = queued_build(args, command, ready)
-        yield from rejected
+        rejected = yield from queued_build(args, command, ready)
         dropped = {row["id"] for row in rejected}
         ready = [item for item in ready if item["id"] not in dropped]
         if not ready:

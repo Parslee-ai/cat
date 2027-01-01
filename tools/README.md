@@ -717,16 +717,26 @@ The same option works with the C# build above. The launcher must run
 the supplied argument vector once, synchronously, in the same directory
 with the same private filesystem and trusted environment. It must return
 the command's exit status and release the slot on exit. No shell expansion.
-Do not nest another queue or use this for remote execution. Use only
-where the host permits tests outside the build slot. Keep the host's
+Do not nest another queue or use this for remote execution. For example,
+a governed Cargo command can wait indefinitely for a slot its own
+launcher already holds. Use this option only where the host permits
+tests outside the build slot. Keep the host's
 usual resource limits, compiler policy and separate test budget.
 
 CAT snapshots the requests and removes locally obsolete callers before
 queueing. The callback checks the output directory and remaining branch
 and merge pins again, makes the optional PR lookup there, and builds only
 if someone still needs the snapshot. A fixed reviewer keeps the build
-alive. A missing completion record or a failed launcher gives no build
-evidence. Testing starts after the queue returns. Keep source and output
+alive. The submitting worker holds a private file lock. If it exits while
+waiting, the callback refuses to build at dispatch. It checks again after
+branch and PR lookups. This requires working local file locks. It does
+not remove waiting tickets, interrupt a compiler, or catch an exit after
+the final check. The host still owns queue cleanup and timeouts.
+
+A missing completion record or a failed launcher gives no build
+evidence. Admission rejections can still be returned when compilation
+fails. Read every row and the exit code. Missing rows prove nothing.
+Testing starts after the queue returns. Keep source and output
 private and stable throughout. The host must keep followed refs fresh
 during the wait. Use the direct command when no queue is involved.
 See the [queue experiment](../docs/swarm-results.md#when-the-last-caller-leaves-the-queue).
