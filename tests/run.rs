@@ -1265,3 +1265,34 @@ tools = ["sh probe"]
         6
     );
 }
+
+#[test]
+fn equal_size_preserved_mtime_cannot_hide_a_failure() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    assert!(check(&repo, "a", &[]).0);
+    let cached = check(&repo, "a", &[]);
+    assert!(
+        cached.0 && cached.1.contains("ran 0, reused 2"),
+        "{}",
+        cached.1
+    );
+    let file = repo.at("a/src/x");
+    let time = fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"one");
+    fs::write(&file, "bad").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), time);
+    let result = check(&repo, "a", &[]);
+    assert!(
+        !result.0 && result.1.contains("failed: lint"),
+        "{}",
+        result.1
+    );
+    assert_eq!(repo.runs(), 3);
+}
