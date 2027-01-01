@@ -20,6 +20,18 @@ def notices(task, roster, plan, base):
         or len(set(roster)) != len(roster)
     ):
         raise ValueError("expected one distinct local participant per assignment")
+    if "overages" in report:
+        # One notice per contributor per resource, never a pairwise accusation.
+        messages = {}
+        for group in report["overages"]:
+            members = [actor for actor, _ in group["contributors"]]
+            for actor, row in group["contributors"]:
+                binding = [task, roster, report["plan"], group["resource"], actor]
+                token = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
+                messages[token] = dict(
+                    recipient=actor, members=members, selections=[row]
+                )
+        return messages
     by_pair = {}
     for left, right in report["conflicts"]:
         for (actor, row), (peer, _) in [(left, right), (right, left)]:
@@ -66,12 +78,12 @@ def audit(task, roster, plan, base, records):
 
     outcomes = {}
     for token, message in messages.items():
-        actor, peer = message["recipient"], message["peer"]
-        if actor not in submitted or peer not in submitted:
+        members = message.get("members") or [message["recipient"], message["peer"]]
+        if any(member not in submitted for member in members):
             outcomes[token] = "incomplete"
         elif token not in received:
             outcomes[token] = "unconfirmed"
-        elif received[token] < min(submitted[actor], submitted[peer]):
+        elif received[token] < min(submitted[member] for member in members):
             outcomes[token] = "early"
         else:
             outcomes[token] = "late"
@@ -116,7 +128,9 @@ if __name__ == "__main__":
     try:
         out = dispatch(args.task, args.participant, args.plan, args.repo)
     except (ValueError, OSError, subprocess.CalledProcessError, RecursionError):
-        print("inconclusive: check checkout, plan and participant order", file=sys.stderr)
+        print(
+            "inconclusive: check checkout, plan and participant order", file=sys.stderr
+        )
         sys.exit(2)
     for notice in out:
         print(json.dumps(notice))

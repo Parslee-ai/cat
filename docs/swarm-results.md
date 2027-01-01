@@ -385,3 +385,62 @@ To reproduce the safety check, run
 in `bench/swarm`. It compiles a Rust harness, submits one missing name
 alongside a valid test and corrects the selection to include a failing
 test. Only the corrected group may run. Neither request may get a pass.
+
+## Check the group before compilation
+
+Three authors reserve two connections each. Every individual change
+and every pair fits the five remaining slots. Only the full group breaks
+the limit. When the host already knows the reservations, CAT can
+[check the total at dispatch](../bench/swarm/README.md#check-a-shared-limit-before-any-build)
+and prepare one notice per contributor. In this replay the third author
+has an agreed alternative of one connection. Both arms must accept the
+exact same tree with all three changes and an unchanged limit.
+
+* **Diagnosis** uses the existing control reuse workflow above. It
+  confirms the failure twice, checks each pair and retests the repair.
+* **First failure** is a cheaper comparison. It assumes pinned, related
+  commits and a known fix. It skips confirmation and attribution and
+  uses the same two slots to check just the changed author and final
+  combination after the first failure.
+* **Compatible** starts with the approved smaller reservation. No warning
+  is expected. Each arm must run all five checks.
+
+Early checking always runs five compiler checks on the accepted plan,
+covering the base, each individual change and the combined tree. The
+compiler receipts record the actual reservations and result independently
+of the assignment checker. Each row sums four pairs on one busy Mac,
+twice in each order. CPU is reaped child time. Timings include Git and
+preparing notices, exclude fixture generation and have no live recipients.
+
+| Language | Comparison | Calls per outcome | Elapsed seconds | Child CPU seconds | Faster pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Rust | Diagnosis | 11 → 5 | 15.025 → 6.284 | 13.053 → 6.008 | 4/4 |
+| Rust | First failure | 7 → 5 | 5.995 → 4.645 | 6.759 → 5.189 | 4/4 |
+| Rust | Compatible | 5 → 5 | 5.943 → 6.429 | 5.889 → 6.008 | 1/4 |
+| C# | Diagnosis | 11 → 5 | 23.291 → 10.264 | 28.062 → 13.977 | 4/4 |
+| C# | First failure | 7 → 5 | 11.799 → 10.247 | 17.560 → 13.713 | 4/4 |
+| C# | Compatible | 5 → 5 | 10.115 → 10.254 | 13.839 → 13.789 | 2/4 |
+
+[Individual observations](group-budget.csv) cover the final runs.
+Timing varied. An initial four-pair first-failure probe took 11.9% longer
+in Rust with warnings. After batching Git object checks and removing
+redundant ancestry queries, a second probe was still 4.4% slower despite
+winning three pairs. C# was 8.7% and 14.1% faster respectively.
+The reliable saving here is **two compiler invocations on a known
+conflict** even against the cheaper comparator. Compatible assignments
+saved none. Prefer this check when the shared limit is already explicit.
+Do not extrapolate the elapsed percentages to live tasks.
+
+Reproduce both comparisons from the repository root with the toolchain
+above. The first command qualifies the collision. The second measures a
+workflow that assumes the repair is known.
+
+```sh
+cd bench/swarm
+python3 dispatch_budget.py --pairs 4 > /tmp/group-budget.jsonl
+python3 dispatch_budget.py --first-failure --pairs 4 > /tmp/first-failure.jsonl
+```
+
+This exercises one scripted failure pattern per language. It cannot show
+how often reservations are known, whether an author acted on a notice,
+how long a real repair takes or how many changes survive review.

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
 import subprocess
 import tempfile
 import threading
@@ -148,6 +149,19 @@ def batch(
     refs = [base, *heads]
 
     def pin():
+        # Full object IDs cannot expand to ranges. Require each to resolve
+        # to itself, including at the end of the run. Keep symbolic names
+        # and annotated tags on the existing individual verification path.
+        if all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", x) for x in refs):
+            resolved = git(
+                source,
+                "rev-parse",
+                "--revs-only",
+                "--end-of-options",
+                *(x + "^{commit}" for x in refs),
+            ).stdout.splitlines()
+            if resolved == refs:
+                return resolved
         return [snapshot(source, x) for x in refs]
 
     pinned = pin()
@@ -161,13 +175,9 @@ def batch(
         repo = Path(root) / "scratch"
         borrow_objects(repo, source)
         for head in heads:
-            git(repo, "merge-base", base, head)
-            if (
-                git(
-                    repo, "merge-base", "--is-ancestor", head, base, check=False
-                ).returncode
-                == 0
-            ):
+            # An already included head is itself the unique best common
+            # ancestor. A disconnected history still fails the command.
+            if git(repo, "merge-base", base, head).stdout.strip() == head:
                 raise ValueError("head already included in the proposed base")
         cache = {(): (base, git(repo, "rev-parse", base + "^{tree}").stdout.strip())}
 
