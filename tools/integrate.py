@@ -22,6 +22,7 @@ def observe(
     objects,
     timeout,
     watch,
+    stop_on_conflict=False,
     control_policy="fresh",
     control_input=(),
 ):
@@ -66,6 +67,7 @@ def observe(
                     objects=objects,
                     timeout=timeout,
                     history=history,
+                    stop_on_conflict=stop_on_conflict,
                 )
                 if scope != inputs():
                     if history is not None:
@@ -97,6 +99,11 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", dest="heads", action="append", required=True)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument(
+        "--stop-on-conflict",
+        action="store_true",
+        help="skip advisory checks if Git cannot compose the group or a control (except during audit)",
+    )
     parser.add_argument("--objects", action="store_true")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--watch", type=int, metavar="SECONDS")

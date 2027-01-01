@@ -132,7 +132,15 @@ class ControlHistory:
 
 
 def batch(
-    source, base, heads, command, jobs=2, timeout=120, objects=False, history=None
+    source,
+    base,
+    heads,
+    command,
+    jobs=2,
+    timeout=120,
+    objects=False,
+    history=None,
+    stop_on_conflict=False,
 ):
     """Check a proposed landing order, with independent controls on the same base."""
     start = time.monotonic()
@@ -230,6 +238,23 @@ def batch(
         # Populate the prefix cache serially. Only oracle executions run in parallel.
         for part in [*controls, group]:
             compose(part)
+        # An advisory watcher can report an impossible landing without
+        # consuming compiler slots. Audit rounds always run every control.
+        if stop_on_conflict and (history is None or history.policy != "audit"):
+            blocked = [part for part in controls if cache[part] is None]
+            if blocked or cache[group] is None:
+                if history is not None:
+                    history.passes.clear()
+                if obsolete():
+                    return withdrawn()
+                return dict(
+                    report,
+                    result="inconclusive-controls" if blocked else "merge-conflict",
+                    current=True,
+                    conflicting_controls=[part[0] for part in blocked],
+                    group_conflict=cache[group] is None,
+                    elapsed=time.monotonic() - start,
+                )
         pending = [*controls, group]
         prior = {}
         keys = {}

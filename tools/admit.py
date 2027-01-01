@@ -42,7 +42,9 @@ def fingerprint(root):
 
 
 class Admission:
-    def __init__(self, bundle, limit, emit, *, independent=False):
+    def __init__(self, bundle, limit, emit, *, independent=False, recheck=None):
+        self.recheck = None if independent else recheck
+        self.passes = {}
         self.independent = independent
         self.bundle = bundle
         self.limit = limit
@@ -119,15 +121,47 @@ class Admission:
         self.emit(run=run, status="admitted", tests=names, requests=list(members))
         return run, names
 
+    def invalidate(self):
+        self.disabled = True
+        self.passes.clear()
+        for key in self.pending:
+            self.emit(id=key, status="stale")
+        self.pending.clear()
+
+    def reuse_pending(self):
+        # Never assemble a combined pass out of separate successful runs.
+        if not self.passes or not self.pending:
+            return False
+        names = tuple(dict.fromkeys(self.pending.values()))
+        run = self.passes.get(names)
+        if run is None:
+            return False
+        try:
+            current = self.recheck()
+        except (OSError, ValueError):
+            current = None
+        if current != self.bundle:
+            self.invalidate()
+            return True
+        for key, name in self.pending.items():
+            self.emit(id=key, test=name, run=run, status="observed-pass", reused=True)
+        self.pending.clear()
+        return True
+
     def finish(self, run, status, **metrics):
         names, members = self.running.pop(run)
         if status == "stale":
-            self.disabled = True
-            for key in self.pending:
-                self.emit(id=key, status="stale")
-            self.pending.clear()
+            self.invalidate()
         if self.disabled:
             status = "stale"
+        if self.recheck is not None:
+            if status == "observed-pass":
+                self.passes[tuple(names)] = run
+            else:
+                # A contradictory or incomplete observation ends reuse for
+                # this session. Later passes cannot silently re-enable it.
+                self.passes.clear()
+                self.recheck = None
         self.emit(run=run, status="finished", outcome=status, tests=names, **metrics)
         for key, name in members.items():
             self.emit(id=key, test=name, run=run, status=status)
@@ -202,7 +236,9 @@ def available(events, limit):
 
 def serve(args):
     started = time.monotonic()
-    bundle = bundle_key(args)
+    # When the caller already knows the build, verify() still reads the
+    # entire bundle immediately before execution and again at completion.
+    bundle = args.expected_bundle or bundle_key(args)
     events = queue.Queue()
 
     def emit(**fields):
@@ -210,7 +246,13 @@ def serve(args):
             json.dumps(dict(seconds=time.monotonic() - started, **fields)), flush=True
         )
 
-    state = Admission(bundle, args.limit, emit, independent=args.independent)
+    state = Admission(
+        bundle,
+        args.limit,
+        emit,
+        independent=args.independent,
+        recheck=(lambda: bundle_key(args)) if args.reuse_passes else None,
+    )
 
     def read():
         try:
@@ -225,7 +267,11 @@ def serve(args):
 
     threading.Thread(target=read, daemon=True).start()
     emit(
-        status="ready", bundle=bundle, metered=args.meter, independent=args.independent
+        status="ready",
+        bundle=bundle,
+        metered=args.meter,
+        independent=args.independent,
+        **({"expected_only": True} if args.expected_bundle else {}),
     )
     ended = False
     if args.meter:
@@ -253,7 +299,9 @@ def serve(args):
                         state.finish(run, status, **metrics)
                     else:
                         state.finish(run, future.result())
-            while state.pending and len(state.running) < args.jobs:
+            while state.pending:
+                if state.reuse_pending() or len(state.running) >= args.jobs:
+                    break
                 run, names = state.start()
                 if args.meter:
                     task = pool.submit(measured, args, bundle, names, started)
@@ -281,7 +329,22 @@ if __name__ == "__main__":
         action="store_true",
         help="run each request separately for comparison",
     )
+    p.add_argument(
+        "--reuse-passes",
+        action="store_true",
+        help="reuse an identical passing group in this immutable session after rechecking inputs",
+    )
+    p.add_argument(
+        "--expected-bundle",
+        help="use a known bundle digest for routing, verify before running any test",
+    )
     args = p.parse_args()
+    if args.expected_bundle is not None and not re.fullmatch(
+        r"[0-9a-f]{64}", args.expected_bundle
+    ):
+        p.error("expected a lowercase SHA-256 bundle digest")
+    if args.independent and args.reuse_passes:
+        p.error("independent requests require fresh executions")
     if args.independent and args.limit != 1:
         p.error("independent requests require --limit 1")
     args.root = args.root.resolve(strict=True)

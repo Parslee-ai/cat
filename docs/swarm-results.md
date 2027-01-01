@@ -139,6 +139,86 @@ combined run verified all 13 distinct cases. The dependable saving here
 is seven fewer case executions. Elapsed gains varied with host load.
 Compare within each series only.
 
+## When a second request arrives after completion
+
+Two participants need the same four tests from one immutable build. The
+second asks after all four first replies. The ordinary worker already
+groups each participant's tests. Enabling [session reuse](../tools/README.md)
+eliminated the second launch and four test executions in every pair.
+All eight requests received named results. The second group references the
+first execution after a fresh digest of the entire bundle.
+
+[Six alternating pairs per language](swarm-late.csv) used two available
+slots on a busy Apple silicon host. Totals in seconds include every pair.
+The first and late columns measure from writing each request group to
+receiving its last reply. Elapsed includes worker launch and shutdown.
+CPU includes the worker and its children, including revalidation.
+
+| Workload | Late wait, fresh → reuse | Total CPU | Elapsed | Faster elapsed pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Rust libtest | 0.118 → 0.010 | 0.759 → 0.695 | 1.134 → 0.868 | 3/6 |
+| C# VSTest | 6.508 → 0.214 | 13.205 → 7.830 | 13.692 → 7.987 | 6/6 |
+
+The late reply was faster in all twelve pairs. C# used 40.7% less CPU
+and finished 41.7% sooner. Rust saved only 8.3% CPU. One slow baseline
+drives the Rust elapsed difference. Excluding that last pair makes reuse
+2.7% slower overall for Rust. Do not infer a reliable Rust elapsed gain.
+
+To repeat on another build, substitute four distinct, independent exact
+names and a self-contained libtest executable or VSTest assembly. The
+original private workloads are excluded. Run from the repository root.
+
+```sh
+python3 bench/swarm/late.py rust /path/to/bundle suite a b c d
+python3 bench/swarm/late.py csharp /path/to/release Tests.dll T.A.One T.A.Two T.B.One T.B.Two
+```
+
+The driver checks each ID, test, run number and reuse marker. These
+deliberately repeated requests measure the benefit when demand overlaps.
+They cannot estimate how often that happens. Keep a fresh independent gate.
+
+## When the host already knows the requested build
+
+An observed timeout and retry repeated a group of 55 C# cases across 54
+methods. Both test reports agreed on the IDs, labels and outcomes. A replay
+on a later fixed build checked that group against the source and a reviewed
+inventory. An identical request followed completion. The test bundle was
+about 1 GiB. All measurements start after the build and case review.
+
+[Six rounds](swarm-pin.csv) used every order of the following three modes.
+Each mode answered 660 case requests across the six rounds. Each direct
+round used two sequential invocations of `tools/exact.py` with the same
+reviewed inventory. Each shared round used a new worker, one slot, a
+54-method limit and `--reuse-passes`. The pinned worker also received
+`--expected-bundle` from an earlier verified run.
+
+| Mode | Cases executed | Elapsed | Child CPU | Second request wait |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 660 | 73.04 s | 89.12 s | 36.44 s |
+| Shared | 330 | 52.53 s | 60.04 s | 4.09 s |
+| Shared with known digest | 330 | 48.39 s | 55.87 s | 4.15 s |
+
+Sharing removed the repeat execution. Supplying the digest removed one
+more full read per worker. Compared with ordinary sharing, elapsed fell
+7.9% and CPU fell 6.9%, each lower in five rounds. The second request
+still required validation. Its wait did not improve with pinning. On a
+small Rust libtest bundle, six pairs took 0.562 versus 0.555 seconds in
+total and CPU increased by 0.004 seconds. Keep the ordinary startup path
+when the host would have to read the bundle just to compute the digest.
+
+To isolate the startup difference on another reviewed build, supply
+the previously verified worker digest and two exact method names.
+
+```sh
+python3 bench/swarm/late.py csharp /path/to/release Tests.dll T.A.One T.A.Two --cases cases.json --compare-pin "$BUNDLE_DIGEST"
+```
+
+Both arms verify inputs before and after execution and before returning a
+late pass. When one case ID changed with file size and timestamp preserved,
+all 54 methods returned stale under the old digest. The replay measured
+only verification, excluding preparation, agent work and independent gates.
+Historical agreement alone cannot authorize reuse.
+
 ## What would establish higher productivity?
 
 Use the [pilot criteria](swarm.md#goal) separately for Rust and C#. Compare
@@ -147,3 +227,110 @@ inference budgets. Record waiting time and duplicate CPU, missed interactions,
 incorrect reuse and total cost. Count independently accepted outcomes per
 hour that survive seven days of follow-up. A faster benchmark alone cannot
 establish that rate.
+
+## One build for four callers
+
+Four ready callers can need different test results from the same source.
+[Build once and run each selection separately](../tools/README.md#share-compilation-when-the-tests-differ)
+removed 12 of 16 builds per language while retaining all 16 test invocations.
+No test verdict was shared.
+
+Each pair used two slots on the same busy Mac. Direct callers built in
+separate worktrees and ran their own selections as slots opened. The other
+arm ran one build through CAT with a fresh store, then verified and tested
+four private copies. Shared went first on the initial and restore runs.
+Seconds below include command startup and output checks. Response sums
+the four times from submission to result. It measures waiting if all
+callers are blocked. Agents might do useful work while waiting.
+
+| Input | Direct CPU | Once CPU | Direct elapsed | Once elapsed | Direct response | Once response |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust initial | 26.16 | 9.24 | 12.77 | 9.36 | 34.26 | 35.92 |
+| Rust edit | 24.26 | 8.08 | 11.09 | 7.09 | 32.75 | 26.64 |
+| Rust fault | 28.69 | 10.60 | 13.14 | 9.99 | 38.57 | 37.77 |
+| Rust restore | 23.20 | 8.96 | 9.31 | 7.58 | 28.45 | 28.56 |
+| C# initial | 25.02 | 9.53 | 7.00 | 4.87 | 20.54 | 17.49 |
+| C# edit | 28.99 | 11.31 | 9.54 | 6.18 | 27.19 | 22.09 |
+| C# fault | 30.04 | 11.31 | 9.98 | 5.83 | 29.72 | 20.93 |
+| C# restore | 30.85 | 12.65 | 11.63 | 7.94 | 34.67 | 28.74 |
+
+Across the four pairs, Rust used 64.0% less CPU and finished 26.5% sooner.
+Summed response fell just 3.8% and rose in two pairs. C# used 61.0% less
+CPU, finished 34.9% sooner and cut summed response by 20.4%. Neither
+language reached a 30% reduction in summed response.
+
+The Rust run compiled a standalone module against 418 prebuilt libraries
+(1.93 GB) with line-table debug info. It ran 11 tests split 3/3/3/2.
+The C# run used a restored, primed Release analyzer project with build
+servers disabled, one MSBuild worker and one test per caller. Each pair
+used matching source, dependencies and test names. Both arms found the
+same nine Rust failures and one C# failure on the fault round. All other
+rounds passed. The first C# attempt returned inconclusive due to a
+temporary directory alias. After canonicalizing the path and re-priming,
+we repeated that pair. CI covers the alias and rejects incomplete results.
+
+CPU counts user and system time of reaped children. Direct C# also counts
+its Python driver. The shared command includes its Python process. Source
+staging, restore, preparing the dependency snapshot and deciding which
+requests qualify are outside the timer. Private workloads, four pairs and
+variable host load limit generalization. This measures advisory feedback
+only. A module check cannot see errors elsewhere in the crate.
+
+**When to skip it.** In a separate two-caller Rust prototype, scanning
+3.87 GB independently per caller almost doubled elapsed time. Even with
+one scan for four callers, that larger input raised summed response
+by 25%. Measure the full cost of preparing and reading inputs. If the
+host cannot establish an identical build cheaply, keep requests separate.
+No evidence here establishes how often live agents have compatible
+requests, how much productive time they regain or how many more correct
+changes they land. Keep normal integration checks and seven-day review.
+
+## Stop before checking an impossible merge
+
+An advisory watcher can [stop on a Git conflict](../tools/README.md#check-a-proposed-landing-batch).
+This helps when the immediate decision is whether an ordered group can land
+and separate checks have no other consumer. It cannot detect a semantic
+collision in code that merges cleanly.
+
+On January 1, 2027 we screened local remote-tracking heads outside main,
+newest first, within a 24-hour commit window. We took up to 32 distinct
+tips changing the target language with a known merge base. Of 32 Rust
+tips, nine conflicted with main and nine had no remaining tree change.
+Of 18 C# tips, one conflicted with main. Among independent pairs of
+nonempty changes that applied individually, Git rejected three of 91
+Rust combinations and zero of 135 C# combinations in that order.
+
+We replayed every such pair sharing a changed language path, plus each
+individually conflicting tip paired with the first eligible partner.
+Both arms used two slots, fresh processes, Git object mode and identical
+syntax checks of up to four selected files with rustfmt or Roslyn.
+We alternated order. Times in seconds sum complete command invocations.
+
+| Selected groups | Pairs | Checks, default → early | Child CPU | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Rust, mergeable | 13 | 52 → 52 | 38.09 → 38.31 | 26.11 → 26.28 |
+| Rust, group conflict | 3 | 9 → 0 | 9.38 → 2.18 | 7.49 → 2.38 |
+| Rust, individual conflict | 9 | 18 → 0 | 18.39 → 6.40 | 13.78 → 7.16 |
+| C#, mergeable | 3 | 12 → 12 | 4.13 → 4.11 | 3.33 → 3.28 |
+| C#, individual conflict | 1 | 2 → 0 | 1.03 → 0.41 | 0.83 → 0.46 |
+
+All 29 top-level decisions agreed. All mergeable groups retained the
+same control and combined trees and results. An early stop gives **no
+evidence** about the skipped checks. All available controls happened to
+pass in the reference runs. If one fails, the default can instead report
+inconclusive controls. Keep the default for independent checks and audits.
+
+**Six Rust tips were explicitly marked as disposable test trees.** A
+post-run review of commit subjects found that they accounted for all three
+group conflicts. Removing every pair containing one leaves zero such
+conflicts among 55 Rust pairs. In the remaining selected replay, the only
+work saved came from individual conflicts with main. Rust dropped from
+32 to 20 checks across 11 groups (20.61 to 15.37 seconds). C# dropped
+from 14 to 12 across four groups (4.16 to 3.73 seconds). These are
+tracking refs. We did not establish that they were open for landing.
+
+This selected replay overrepresents conflicts. Branches may already be
+abandoned. One comparison per pair on a busy host cannot establish live
+frequency, compiler savings, blocked time or accepted throughput.
+To reproduce the skip, stale, repair and audit checks with local fixtures
+run `python3 -m unittest test_batch test_staged` in `bench/swarm`.

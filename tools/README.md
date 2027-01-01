@@ -31,6 +31,21 @@ combined tree is built by successive Git merges in a temporary repository.
 No active worktree is changed. Compare the returned tree with the actual
 landing tree. Conflict resolutions, generators or rebasing may change it.
 
+For an advisory watcher whose only question is whether the group can
+land, add `--stop-on-conflict` before `--` in either `integrate.py` or
+`staged.py`. Git first combines the heads in order and checks each against
+the base. If a head cannot merge alone, the result is
+`inconclusive-controls` (exit 2). If only the ordered combination conflicts,
+it is `merge-conflict` (exit 1). Both early reports have empty `cases`,
+a list of `conflicting_controls` and a boolean `group_conflict`.
+A conflict in a prefix also blocks the order. No test ran and no behavioral
+conclusion follows. Repair the conflict and check the revised group.
+
+This option clears remembered passes on a conflict. Audit mode and the
+default behavior still run every available check. Leave the option off
+when individual results are independently needed or a failing control
+should take precedence over a group conflict. Keep required gates separate.
+
 A failed combination needs a second matching failure and passing controls
 to count as an interaction. The observer then tries removing each member in
 order. It retains a smaller reproducer only when the same diagnostic repeats.
@@ -125,6 +140,19 @@ per unique request ID. For example, replace BUNDLE with the digest.
 {"id":"one","withdraw":true}
 ```
 
+If a trusted host already has the digest for this build from a previous
+worker, it can supply `--expected-bundle HEX` to avoid a full read at startup.
+The initial `ready` message then has `"expected_only": true`. It echoes the
+requested identity for routing. It says nothing about the files on disk.
+The worker hashes the full bundle before running a test and at completion.
+A mismatch returns `stale`. Reuse still requires its own fresh check.
+This option never transfers a test result between workers.
+
+Keep the same language, artifact path, runtime and configuration. Without
+`--cases` the digest identifies the directory contents and modes only.
+Never use a digest alone to choose an executable or to grant trust. If the
+host needs to compute the digest just to use this option, omit it.
+
 For C# methods with stable data rows, put a [reviewed case
 inventory](../README.md#reuse-completed-c-test-groups-on-a-retry) inside
 the immutable bundle and start the worker with
@@ -174,7 +202,20 @@ event queue before dispatch. It stops on a completion, a ready list, end
 of input or an empty queue. There is no timer to gather a larger group.
 A burst of individual lines can still split across processes. Use a ready
 list when the host already knows the whole selection.
-Completed results never serve future requests. Closing input drains the queue.
+By default a completed result never serves a future request. Closing input
+drains the queue and discards all results.
+
+For deterministic tests with fixed tools, environment and immutable inputs,
+`--reuse-passes` lets a late caller observe a previous pass in the same worker.
+The ordered distinct pending names must match one complete passing run. The
+worker hashes the whole bundle again before answering. Each reused ID carries
+`reused: true` and the original run number. Count that physical execution once.
+A changed or unreadable bundle disables admission. A failed or inconclusive
+run ends completed-pass reuse for this worker. Already running tests still
+accept followers. Each ID describes one test, never a combined-change gate.
+Use a separate fresh worker without reuse for independent verification.
+Never use this option to repeat a flaky test, check an external service or
+verify an edit outside the bundle. The digest cannot cover those changes.
 
 Use `queued`, `joined`, `admitted` and `finished` to trace the physical work.
 Only per-ID `observed-pass` means the exact names and counts were observed.
@@ -477,3 +518,49 @@ The command does not send messages. Keep the roster, plan and checkout
 fixed through delivery. Rerun on a change. Exit 2 means the input could
 not be verified. Exit 0 emits nothing and means no declared disagreement
 was found. Continue all ordinary checks in every case.
+
+## Share compilation when the tests differ
+
+Use [build_once.py](build_once.py) when several callers are ready **now**
+and need different tests from the same build. The host must establish one
+trusted, frozen input snapshot, dependency set, build configuration,
+toolchain, environment and platform for all callers. Partition incompatible
+requests first. Different source edits, tests tied to an original checkout,
+or callers that need their own build side effects require separate builds.
+Never hold a ready request just to fill a group.
+
+From a trusted project, use a new private output directory for every batch.
+For example, with a standalone Rust test crate and two named tests, set
+CAT_TOOLS to this checkout's tools directory and run
+
+```sh
+printf '%s\n' '[{"id":"a","tests":["parsing"]},{"id":"b","tests":["sorting"]}]' > ready.json
+mkdir build-out
+python3 "$CAT_TOOLS/build_once.py" rust build-out suite ready.json --jobs 2 -- \
+  rustc --test lib.rs -o build-out/suite
+```
+
+For a restored C# test project with ordinary non-parameterized methods,
+use the fully qualified method names in the JSON file and run
+
+```sh
+python3 "$CAT_TOOLS/build_once.py" csharp fresh-out Example.Tests.dll ready.json --jobs 2 -- \
+  dotnet build Example.Tests.csproj --no-restore -o fresh-out
+```
+
+The command after `--` runs once. The host controls it and must ensure
+it produces current, self-contained outputs. An empty directory alone
+cannot establish input compatibility. Each request gets a verified private
+copy and working directory, even for identical selections. Shared external
+services and user state remain shared. Use trusted, independent tests only.
+No symlinks, special files or writes into the bundle are supported.
+
+Read JSON lines by unique request ID in completion order. Check that every
+expected ID arrived. The bundle digest identifies bytes, paths and modes,
+not build inputs. Exit 0 requires all selections to return `observed-pass`.
+Exit 1 indicates named failures with complete results. Exit 2 means
+incomplete evidence, including stale copies, timeouts, unexpected test
+identities or build errors. A failed build can produce no rows. Rerun
+uncertain requests independently. The default timeout is 120 seconds per
+test invocation. Bound the build via the host. Keep independent integration
+and release checks. See [measurements and limits](../docs/swarm-results.md#one-build-for-four-callers).

@@ -141,6 +141,11 @@ def main():
         "--worktree", dest="paths", type=Path, action="append", required=True
     )
     p.add_argument("--base", required=True)
+    p.add_argument(
+        "--stop-on-conflict",
+        action="store_true",
+        help="skip advisory checks if Git cannot compose the group or a control (except during audit)",
+    )
     p.add_argument("--objects", action="store_true")
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--jobs", type=int, default=2)

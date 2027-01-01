@@ -128,6 +128,81 @@ print('PASS')"""
         self.assertEqual(log.read_text(), "x")
         self.assertNotIn("diagnostic", result)
 
+    def conflict(self):
+        git(self.root, "checkout", "--detach", "base")
+        (self.root / "api.rs").write_text("pub fn price(_country: bool) {}")
+        git(
+            self.root,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qam",
+            "alternative",
+        )
+        return snapshot(self.root, "HEAD")
+
+    def test_stop_on_conflict_skips_only_impossible_batches(self):
+        other = self.conflict()
+        log = self.root / "runs"
+        cmd = [
+            sys.executable,
+            "-c",
+            f"open({str(log)!r}, 'a').write('x');print('PASS')",
+        ]
+        history = ControlHistory("reuse")
+
+        def run(base, heads):
+            return batch(
+                self.root, base, heads, cmd, history=history, stop_on_conflict=True
+            )
+
+        pair = ["api.rs", "caller.rs"]
+        self.assertEqual(run("base", pair)["result"], "pass")
+        self.assertTrue(history.passes)
+        conflict = run("base", ["api.rs", other])
+        self.assertEqual(conflict["result"], "merge-conflict")
+        self.assertTrue(conflict["group_conflict"])
+        self.assertEqual(conflict["conflicting_controls"], [])
+        self.assertEqual(conflict["cases"], [])
+        self.assertFalse(history.passes)
+        blocked = run(other, pair)
+        self.assertEqual(blocked["result"], "inconclusive-controls")
+        self.assertEqual(
+            blocked["conflicting_controls"], [snapshot(self.root, pair[0])]
+        )
+        self.assertEqual(log.read_text(), "xxxx")
+        self.assertEqual(run("base", pair)["controls"]["eligible"], 0)
+        self.assertEqual(log.read_text(), "xxxxxxxx")
+        history = ControlHistory("audit")
+        self.assertEqual(run("base", ["api.rs", other])["result"], "merge-conflict")
+        self.assertEqual(log.read_text(), "x" * 11)
+
+    def test_conflict_disappears_before_report(self):
+        other = self.conflict()
+        from replay import combine
+
+        def move(repo, a, b):
+            result = combine(repo, a, b)
+            if result is None:
+                git(self.root, "branch", "-f", "moving", "caller.rs")
+            return result
+
+        git(self.root, "branch", "moving", other)
+        with patch("replay.combine", side_effect=move):
+            r = batch(
+                self.root,
+                "base",
+                ["api.rs", "moving"],
+                ["unused"],
+                stop_on_conflict=True,
+            )
+        self.assertEqual(r["result"], "stale")
+        self.assertFalse(r["current"])
+
     def test_invalid_controls_never_prove_an_interaction(self):
         result = self.check("print('FAIL invalid'); exit(1)")
         self.assertEqual(result["result"], "inconclusive-controls")
