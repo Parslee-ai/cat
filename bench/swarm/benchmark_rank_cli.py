@@ -26,7 +26,14 @@ def main():
         type=Path,
         help="JSON with 32 independent heads to screen against the supplied base tip",
     )
+    parser.add_argument(
+        "--distinct-trees",
+        action="store_true",
+        help="also compare both merge orders for repeated controls",
+    )
     args = parser.parse_args()
+    if args.distinct_trees:
+        args.screen = True
     tip = snapshot(args.repo, args.tip)
     if args.independent:
         refs = json.loads(args.independent.read_text())["heads"]
@@ -63,6 +70,8 @@ def main():
             options = ["rust", "--repo", args.repo, "--base", base, "--top", str(top)]
             if args.screen:
                 options.append("--screen")
+            if args.distinct_trees:
+                options.append("--distinct-trees")
             for head in heads:
                 options.extend(["--head", head])
             outputs = {}
@@ -101,6 +110,7 @@ def main():
                         candidate=times[1],
                         controls=len(report.get("controls", {})),
                         candidates=len(report["candidates"]),
+                        repeated=len(report.get("repeated_controls", [])),
                     )
                 ),
                 flush=True,

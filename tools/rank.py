@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
-from replay import borrow_objects, combine, git, snapshot  # noqa: E402
+from replay import borrow_objects, combined_commit, git, snapshot  # noqa: E402
 from rank_index import collect, direct as features  # noqa: E402,F401
 
 
@@ -102,11 +102,11 @@ def read_control(stream):
     ):
         raise BatchUnavailable
     # The stream uses 1 for clean, opposite to the single command's exit code.
-    return status == b"1"
+    return tree.decode("ascii") if status == b"1" else None
 
 
 @contextmanager
-def batch_controls(repo, base):
+def batch_controls(repo):
     cmd = [
         "git",
         "-C",
@@ -125,10 +125,10 @@ def batch_controls(repo, base):
         bufsize=0,
     ) as proc:
 
-        def clean(head):
+        def merge(left, right):
             try:
                 # Unbuffered so a closed pipe cannot fail again during teardown.
-                request = f"{base} {head}\n".encode()
+                request = f"{left} {right}\n".encode()
                 if proc.stdin.write(request) != len(request):
                     raise BatchUnavailable
                 return read_control(proc.stdout)
@@ -136,7 +136,7 @@ def batch_controls(repo, base):
                 raise BatchUnavailable from exc
 
         try:
-            yield clean
+            yield merge
             try:
                 extra, _ = proc.communicate(timeout=5)
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -151,9 +151,7 @@ def batch_controls(repo, base):
 def screen(source, base, heads, rows, limit, distinct_trees=False):
     """Check only enough candidates to fill the budget. Keep control failures visible."""
     try:
-        return _screen(
-            source, base, heads, rows, limit, distinct_trees, not distinct_trees
-        )
+        return _screen(source, base, heads, rows, limit, distinct_trees, True)
     except BatchUnavailable:
         # Discard every streamed decision, including any used to skip a pair.
         print("rank: retrying merge controls individually", file=sys.stderr)
@@ -165,7 +163,8 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
     selected = []
     stacked = []
     repeats = []
-    merged = {}
+    trees = {}
+    commits = {}
     with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
         check = None
         repo = Path(folder) / "scratch"
@@ -174,26 +173,30 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
         if distinct_trees:
             baseline = git(repo, "rev-parse", base + "^{tree}").stdout.strip()
 
+        def merge_tree(left, right):
+            nonlocal check
+            if batch:
+                if check is None:
+                    check = stack.enter_context(batch_controls(repo))
+                return check(left, right)
+            result = git(repo, "merge-tree", "--write-tree", left, right, check=False)
+            if result.returncode == 1:
+                return None
+            result.check_returncode()
+            return result.stdout.strip()
+
         def repeats_control(i, j):
             # An apparently empty merge still changes ancestry. Confirm both
             # orders against the other control before saving a speculative slot.
-            if merged[i][1] != baseline:
+            if trees[i] != baseline:
                 i, j = j, i
-            if merged[i][1] != baseline:
+            if trees[i] != baseline:
                 return False
-            expected = merged[j][1]
+            expected = trees[j]
             for a, b in ((i, j), (j, i)):
-                result = git(
-                    repo,
-                    "merge-tree",
-                    "--write-tree",
-                    merged[a][0],
-                    heads[b],
-                    check=False,
-                )
-                if result.returncode not in (0, 1):
-                    result.check_returncode()
-                if result.returncode or result.stdout.strip() != expected:
+                if a not in commits:
+                    commits[a] = combined_commit(repo, base, heads[a], trees[a])
+                if merge_tree(commits[a], heads[b]) != expected:
                     return False
             repeats.append(dict(pair=sorted([i, j]), control=j, tree=expected))
             return True
@@ -213,26 +216,8 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
                 continue
             for x in (i, j):
                 if x not in decisions:
-                    if distinct_trees:
-                        merged[x] = combine(repo, base, heads[x])
-                        clean = merged[x] is not None
-                    elif batch:
-                        if check is None:
-                            check = stack.enter_context(batch_controls(repo, base))
-                        clean = check(heads[x])
-                    else:
-                        result = git(
-                            repo,
-                            "merge-tree",
-                            "--write-tree",
-                            base,
-                            heads[x],
-                            check=False,
-                        )
-                        if result.returncode not in (0, 1):
-                            result.check_returncode()
-                        clean = result.returncode == 0
-                    decisions[x] = "clean" if clean else "base-conflict"
+                    trees[x] = merge_tree(base, heads[x])
+                    decisions[x] = "clean" if trees[x] is not None else "base-conflict"
                 if decisions[x] == "base-conflict":
                     break
             else:

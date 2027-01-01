@@ -97,7 +97,12 @@ def combine(repo, a, b):
         return None
     merged.check_returncode()
     tree = merged.stdout.strip()
-    commit = git(
+    return combined_commit(repo, a, b, tree), tree
+
+
+def combined_commit(repo, a, b, tree):
+    """Preserve both parents for the next merge of an already computed tree."""
+    return git(
         repo,
         "-c",
         "user.name=Replay",
@@ -112,7 +117,6 @@ def combine(repo, a, b):
         "-m",
         "combined",
     ).stdout.strip()
-    return commit, tree
 
 
 class ControlHistory:
