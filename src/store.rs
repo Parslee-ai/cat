@@ -4,6 +4,7 @@ use crate::fingerprint::{digest, Parts};
 use crate::record::{Event, Record, Validity, SCHEMA};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,20 @@ use std::path::{Path, PathBuf};
 /// Outputs can be large. A bare pass is small, and many branches need theirs.
 const KEEP: usize = 5;
 const KEEP_BARE: usize = 50;
+
+const LOG: &str = "events.jsonl";
+/// Shared by those who add a line, and held alone to replace the file.
+const LOG_LOCK: &str = "locks/log";
+/// Reading the log is part of every run, so old reuses are added up beyond this.
+const LONG_LOG: u64 = 4 << 20;
+const KEEP_EVENTS: usize = 2000;
+
+/// A place in the log, and how the log began when it was taken.
+#[derive(Clone, Copy)]
+pub struct Position {
+    length: u64,
+    start: u64,
+}
 
 pub struct Store {
     root: PathBuf,
@@ -158,23 +173,95 @@ impl Store {
     pub fn log(&self, event: &Event) -> io::Result<()> {
         let mut line = serde_json::to_vec(event)?;
         line.push(b'\n');
-        self.append("events.jsonl")?.write_all(&line)
+        let writing = self.append(LOG_LOCK)?;
+        writing.lock_shared()?;
+        let mut log = self.append(LOG)?;
+        log.write_all(&line)?;
+        let length = log.metadata()?.len();
+        drop((log, writing));
+        if length > LONG_LOG {
+            // Only keeps it short. The event is safe whatever comes of this.
+            let _ = self.shorten(length);
+        }
+        Ok(())
+    }
+
+    /// Adds up old reuses, one line for each check. Every real run stays, since
+    /// what is reused later rests on those, and so do the latest events, which
+    /// `why` explains. Waits for nobody: the next event tries again.
+    fn shorten(&self, length: u64) -> io::Result<()> {
+        let noted = self.root.join("log-shortened");
+        let last = fs::read_to_string(&noted).ok().and_then(|n| n.parse().ok());
+        // Real runs cannot be removed, so wait until there is as much again.
+        if length < last.unwrap_or(0) * 2 {
+            return Ok(());
+        }
+        let writing = self.append(LOG_LOCK)?;
+        if writing.try_lock().is_err() {
+            return Ok(());
+        }
+        let text = fs::read_to_string(self.root.join(LOG))?;
+        let old = text.lines().count().saturating_sub(KEEP_EVENTS);
+        let mut sums: BTreeMap<String, Event> = BTreeMap::new();
+        let mut kept = String::new();
+        for (at, line) in text.lines().enumerate() {
+            let reuse = (at < old && is_reuse(line))
+                .then(|| serde_json::from_str::<Event>(line).ok())
+                .flatten();
+            let Some(event) = reuse else {
+                kept += line;
+                kept.push('\n');
+                continue;
+            };
+            if let Some(sum) = sums.get_mut(&event.check) {
+                sum.times += event.times;
+                sum.avoided_ms += event.avoided_ms;
+                sum.waited_ms += event.waited_ms;
+                sum.at_ms = event.at_ms;
+            } else {
+                sums.insert(event.check.clone(), event);
+            }
+        }
+        let mut short = String::new();
+        for sum in sums.values_mut() {
+            sum.key.clear();
+            sum.worktree.clear();
+            sum.reason = format!("the last of {} earlier reuses", sum.times);
+            short += &serde_json::to_string(sum)?;
+            short.push('\n');
+        }
+        short += &kept;
+        if !sums.is_empty() {
+            let new = self.root.join("events.new");
+            fs::write(&new, &short)?;
+            File::open(&new)?.sync_all()?;
+            fs::rename(new, self.root.join(LOG))?;
+        }
+        fs::write(noted, short.len().to_string())
     }
 
     /// Capture this before reading the batch history. Re-reading a few events
     /// is harmless. Missing a concurrent contradiction could reuse a bad pass.
-    pub fn log_position(&self) -> io::Result<u64> {
-        Ok(self.append("events.jsonl")?.metadata()?.len())
+    pub fn log_position(&self) -> io::Result<Position> {
+        let log = self.append(LOG)?;
+        Ok(Position {
+            length: log.metadata()?.len(),
+            start: first_line(&self.root.join(LOG))?,
+        })
     }
 
     /// A fresh run of this check may have changed the decision, even on
     /// another key. Let the regular path evaluate the updated history.
-    pub fn ran_since(&self, check: &str, position: u64) -> io::Result<bool> {
-        let mut log = File::open(self.root.join("events.jsonl"))?;
-        if log.metadata()?.len() < position {
+    pub fn ran_since(&self, check: &str, position: Position) -> io::Result<bool> {
+        let mut log = File::open(self.root.join(LOG))?;
+        let length = log.metadata()?.len();
+        let mut start = String::new();
+        BufReader::new(&log).read_line(&mut start)?;
+        // A shortened log begins with another line, and its places have moved.
+        if length < position.length || (position.length > 0 && hash(&start) != position.start) {
             return Ok(true);
         }
-        log.seek(SeekFrom::Start(position))?;
+        log.seek(SeekFrom::Start(position.length))?;
         for line in BufReader::new(log).lines() {
             let event: Event = serde_json::from_str(&line?)?;
             if event.check == check && event.decision == "ran" {
@@ -191,12 +278,11 @@ impl Store {
     /// What was really run, which is all a decision rests on. Most of a long log
     /// is reuses, and reading each of those costs more than many a check.
     pub fn runs(&self) -> Vec<Event> {
-        // A quote inside a name is escaped, so no name can look like this.
-        self.events_if(|line| !line.contains("\"decision\":\"reused\""))
+        self.events_if(|line| !is_reuse(line))
     }
 
     fn events_if(&self, wanted: impl Fn(&str) -> bool) -> Vec<Event> {
-        let text = fs::read_to_string(self.root.join("events.jsonl")).unwrap_or_default();
+        let text = fs::read_to_string(self.root.join(LOG)).unwrap_or_default();
         text.lines()
             .filter(|line| wanted(line))
             .filter_map(|line| serde_json::from_str(line).ok())
@@ -226,6 +312,23 @@ impl Store {
         }
         best
     }
+}
+
+/// A quote inside a name is escaped, so no name can look like this.
+fn is_reuse(line: &str) -> bool {
+    line.contains("\"decision\":\"reused\"")
+}
+
+fn first_line(path: &Path) -> io::Result<u64> {
+    let mut start = String::new();
+    BufReader::new(File::open(path)?).read_line(&mut start)?;
+    Ok(hash(&start))
+}
+
+fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Records name local paths and commands, and a planted one would be believed,

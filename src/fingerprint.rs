@@ -1,8 +1,7 @@
 //! What a result depends on, reduced to digests.
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -221,57 +220,22 @@ fn executable(_: &fs::Metadata) -> bool {
 }
 
 /// The contents of the program a command starts. Its version can stay the same
-/// when it is rebuilt or replaced. Where it is installed does not matter.
-/// `None` when there is no such program, or when `outside` is asked for and it is
-/// in this repository: what a script builds and starts is not a tool it was given.
-pub fn program(root: &Path, name: &str, outside: bool) -> io::Result<Option<String>> {
-    let Some(path) = find_program(root, name, std::env::var_os("PATH")) else {
-        return Ok(None);
-    };
-    if outside && in_repository(root, &path) {
-        return Ok(None);
-    }
-    remembered(&path)
-        .map(Some)
+/// when it is rebuilt or replaced. Where it is installed does not matter. `None`
+/// when there is none: starting it says what is wrong better than this can.
+pub fn program(root: &Path, name: &str) -> io::Result<Option<String>> {
+    find_program(root, name)
+        .map(|path| remembered(&path))
+        .transpose()
         .map_err(|e| io::Error::new(e.kind(), format!("program {name}: {e}")))
 }
 
-fn in_repository(root: &Path, program: &Path) -> bool {
+pub fn outside_repository(root: &Path, program: &Path) -> bool {
     let top = root.ancestors().find(|folder| folder.join(".git").exists());
     let folder = program.parent().and_then(|f| fs::canonicalize(f).ok());
     match (top.and_then(|top| fs::canonicalize(top).ok()), folder) {
-        (Some(top), Some(folder)) => folder.starts_with(top),
-        _ => false,
+        (Some(top), Some(folder)) => !folder.starts_with(top),
+        _ => true,
     }
-}
-
-/// The programs a shell script plainly starts: the first word of each command.
-/// It is no parser. A word taken by mistake is rarely a program, and one that is
-/// can only cause a run too many. One it misses is as undeclared as before.
-pub fn started_by(script: &str) -> BTreeSet<String> {
-    const BEFORE: [&str; 13] = [
-        "if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "exec", "env",
-        "command",
-    ];
-    let assigns = |word: &str| {
-        word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
-    };
-    let plain = |word: &str| {
-        word.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./+".contains(c))
-    };
-    script
-        .split(['\n', ';', '&', '|', '(', ')', '`'])
-        .filter_map(|command| {
-            command
-                .split_whitespace()
-                .find(|word| !BEFORE.contains(word) && !assigns(word))
-        })
-        .filter(|word| plain(word))
-        .map(String::from)
-        .collect()
 }
 
 static PROGRAMS: OnceLock<PathBuf> = OnceLock::new();
@@ -283,7 +247,7 @@ pub fn remember_programs_in(folder: PathBuf) {
 
 /// A runtime can be over 100 MB, and is read for every check that names it. Its
 /// digest is kept for as long as the system says the file was not touched.
-fn remembered(path: &Path) -> io::Result<String> {
+pub fn remembered(path: &Path) -> io::Result<String> {
     let before = untouched(path);
     let note = PROGRAMS
         .get()
@@ -342,7 +306,7 @@ fn untouched(_: &Path) -> Option<String> {
 
 /// As the system looks it up: a name with a folder is used as it is, any other
 /// is the first one in `PATH` that can be started.
-fn find_program(root: &Path, name: &str, path: Option<OsString>) -> Option<PathBuf> {
+pub fn find_program(root: &Path, name: &str) -> Option<PathBuf> {
     let starts = |file: &PathBuf| {
         fs::metadata(file)
             .is_ok_and(|meta| meta.is_file() && (cfg!(not(unix)) || executable(&meta)))
@@ -350,7 +314,7 @@ fn find_program(root: &Path, name: &str, path: Option<OsString>) -> Option<PathB
     let folders = if Path::new(name).components().count() > 1 || name.contains('/') {
         vec![PathBuf::new()]
     } else {
-        std::env::split_paths(&path?).collect()
+        std::env::split_paths(&std::env::var_os("PATH")?).collect()
     };
     folders
         .iter()
@@ -383,7 +347,7 @@ pub fn probe(root: &Path, line: &str) -> io::Result<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{digest, name_matches, started_by};
+    use super::{digest, name_matches};
 
     #[test]
     fn existing_file_fingerprints_remain_reusable() {
@@ -391,23 +355,6 @@ mod tests {
             digest(&[b"file", &[0xa5; 4097]]),
             "4032926a376c158c78ef7f69698dce1c9a92787215d941c550aa7f7a1f17c3ef"
         );
-    }
-
-    #[test]
-    fn the_programs_a_script_starts_are_the_first_words_of_its_commands() {
-        for (script, expected) in [
-            ("python3 scripts/check.py", "python3"),
-            ("cd web && CI=1 node --test | tee log", "cd node tee"),
-            ("if ! lint src; then exit 1; fi", "exit fi lint"),
-            (
-                "v=$(git rev-parse HEAD)\nenv A=b /opt/x/run",
-                "/opt/x/run git",
-            ),
-            ("\"$TOOL\" src", ""),
-        ] {
-            let found: Vec<String> = started_by(script).into_iter().collect();
-            assert_eq!(found.join(" "), expected, "{script}");
-        }
     }
 
     #[test]

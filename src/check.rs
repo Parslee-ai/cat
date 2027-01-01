@@ -1,7 +1,7 @@
 //! Every check a repository declares in `cat.toml`, side by side.
 
 use crate::record::Event;
-use crate::store::Store;
+use crate::store::{Position, Store};
 use crate::{
     answer, answered, asked, identify_in, open_store, parse, worktree, Asked, Identified, Memo,
 };
@@ -260,7 +260,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
 fn reuse_together(
     root: &Path,
     store: &Store,
-    position: u64,
+    position: Position,
     candidates: impl Iterator<Item = (crate::Run, String)>,
     jobs: usize,
 ) -> BTreeMap<String, Done> {

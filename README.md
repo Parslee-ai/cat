@@ -257,10 +257,11 @@ own total. Commands too short to be listed are the likeliest cause.
 Results are `supported`, not `verified`. CAT knows only the inputs it was told
 about. It doesn't detect an undeclared file, network call, clock or random value.
 Of a tool, it reads the program's own file. A library beside it, or what a wrapper
-script starts, counts only if the version or a declared input shows it. In a `run`
-line, or after `sh -c`, the first word of each command counts if it is a program
-outside the repository. One inside belongs in `in`. Programs that a script file
-starts count only when `tools` names them.
+script starts through a variable, counts only if the version or a declared input
+shows it. In a command, a `run` line and the shell scripts they start, the first
+word of each command counts if it is a program outside the repository. One inside
+belongs in `in`. Programs started from another language, such as by a Python
+script, count only when `tools` names them.
 
 If a command installs or replaces a program it uses, its result stands but is not
 saved. The next run with that program in place is.
@@ -295,6 +296,8 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 
 - Results stay on one machine, in `~/.cache/cat-tool` (or `CAT_STORE`).
   New ones are closed to other accounts.
+- Every real run stays in the log, since later decisions rest on it. Past 4 MB,
+  old reuses are added up, one line for each check, so `stats` still counts them.
 - CAT keeps the 50 newest passes of each check, or five when it has outputs. Removing the folder is always
   safe.
 - Inputs and outputs must be inside the folder the command runs in.
