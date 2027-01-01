@@ -139,6 +139,44 @@ combined run verified all 13 distinct cases. The dependable saving here
 is seven fewer case executions. Elapsed gains varied with host load.
 Compare within each series only.
 
+## When a second request arrives after completion
+
+Two participants need the same four tests from one immutable build. The
+second asks after all four first replies. The ordinary worker already
+groups each participant's tests. Enabling [session reuse](../tools/README.md)
+eliminated the second launch and four test executions in every pair.
+All eight requests received named results. The second group references the
+first execution after a fresh digest of the entire bundle.
+
+[Six alternating pairs per language](swarm-late.csv) used two available
+slots on a busy Apple silicon host. Totals in seconds include every pair.
+The first and late columns measure from writing each request group to
+receiving its last reply. Elapsed includes worker launch and shutdown.
+CPU includes the worker and its children, including revalidation.
+
+| Workload | Late wait, fresh → reuse | Total CPU | Elapsed | Faster elapsed pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Rust libtest | 0.118 → 0.010 | 0.759 → 0.695 | 1.134 → 0.868 | 3/6 |
+| C# VSTest | 6.508 → 0.214 | 13.205 → 7.830 | 13.692 → 7.987 | 6/6 |
+
+The late reply was faster in all twelve pairs. C# used 40.7% less CPU
+and finished 41.7% sooner. Rust saved only 8.3% CPU. One slow baseline
+drives the Rust elapsed difference. Excluding that last pair makes reuse
+2.7% slower overall for Rust. Do not infer a reliable Rust elapsed gain.
+
+To repeat on another build, substitute four distinct, independent exact
+names and a self-contained libtest executable or VSTest assembly. The
+original private workloads are excluded. Run from the repository root.
+
+```sh
+python3 bench/swarm/late.py rust /path/to/bundle suite a b c d
+python3 bench/swarm/late.py csharp /path/to/release Tests.dll T.A.One T.A.Two T.B.One T.B.Two
+```
+
+The driver checks each ID, test, run number and reuse marker. These
+deliberately repeated requests measure the benefit when demand overlaps.
+They cannot estimate how often that happens. Keep a fresh independent gate.
+
 ## What would establish higher productivity?
 
 Use the [pilot criteria](swarm.md#goal) separately for Rust and C#. Compare

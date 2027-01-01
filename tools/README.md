@@ -174,7 +174,20 @@ event queue before dispatch. It stops on a completion, a ready list, end
 of input or an empty queue. There is no timer to gather a larger group.
 A burst of individual lines can still split across processes. Use a ready
 list when the host already knows the whole selection.
-Completed results never serve future requests. Closing input drains the queue.
+By default a completed result never serves a future request. Closing input
+drains the queue and discards all results.
+
+For deterministic tests with fixed tools, environment and immutable inputs,
+`--reuse-passes` lets a late caller observe a previous pass in the same worker.
+The ordered distinct pending names must match one complete passing run. The
+worker hashes the whole bundle again before answering. Each reused ID carries
+`reused: true` and the original run number. Count that physical execution once.
+A changed or unreadable bundle disables admission. A failed or inconclusive
+run ends completed-pass reuse for this worker. Already running tests still
+accept followers. Each ID describes one test, never a combined-change gate.
+Use a separate fresh worker without reuse for independent verification.
+Never use this option to repeat a flaky test, check an external service or
+verify an edit outside the bundle. The digest cannot cover those changes.
 
 Use `queued`, `joined`, `admitted` and `finished` to trace the physical work.
 Only per-ID `observed-pass` means the exact names and counts were observed.
