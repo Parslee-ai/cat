@@ -28,6 +28,24 @@ class Staged(unittest.TestCase):
     def run_check(self, script):
         return inspect_group([self.a, self.b], "base", [sys.executable, "-c", script])
 
+    def test_conflicting_indexes_need_no_oracle_until_repaired(self):
+        (self.b / "api.rs").write_text("pub fn price(_unit: bool) {}")
+        git(self.b, "add", "api.rs")
+        log = self.a.parent / "calls"
+        cmd = [
+            sys.executable,
+            "-c",
+            f"open({str(log)!r}, 'a').write('x');print('PASS')",
+        ]
+        r = inspect_group([self.a, self.b], "base", cmd, stop_on_conflict=True)
+        self.assertEqual(r["result"], "merge-conflict")
+        self.assertTrue(r["current"])
+        self.assertFalse(log.exists())
+        git(self.b, "restore", "--staged", "api.rs")
+        r = inspect_group([self.a, self.b], "base", cmd, stop_on_conflict=True)
+        self.assertEqual(r["result"], "pass")
+        self.assertEqual(log.read_text(), "xxxx")
+
     def test_detects_before_commit_and_leaves_index_alone(self):
         (self.a / "api.rs").write_text("unstaged bytes")
 
