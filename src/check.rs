@@ -150,9 +150,37 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     });
     let folder = std::env::temp_dir().join(format!("cat-check-{}", std::process::id()));
     let memo = if std::fs::create_dir_all(&folder).is_ok() {
-        read_once(root, checks, jobs)
+        read_once(
+            root,
+            checks
+                .iter()
+                .filter_map(|(name, check)| parse(&check.args(name, false)[1..]).ok())
+                .flat_map(|run| asked(&run)),
+            jobs,
+        )
     } else {
         Memo::new()
+    };
+    let hits = match (&store, position) {
+        (Some(store), Some(position))
+            if !shadow
+                && jobs > 1
+                && queue.len() > 1
+                && checks.values().all(|c| c.out.is_empty()) =>
+        {
+            let candidates = queue.iter().filter_map(|(name, check)| {
+                if random.contains(name.as_str()) {
+                    return None;
+                }
+                let run = parse(&check.args(name, false)[1..]).ok()?;
+                let key = identify_in(&run, root, &memo, "").ok()?.key;
+                (!failed.contains(key.as_str()) && store.has_record(&key)).then_some((run, key))
+            });
+            let hits = reuse_together(root, store, position, candidates, jobs);
+            queue.retain(|(name, _)| !hits.contains_key(name.as_str()));
+            hits.into_values().collect()
+        }
+        _ => Vec::new(),
     };
     // Offer every check once before blocking on another worktree. A busy
     // key moves to the back exactly once, so there is no polling or starvation.
@@ -161,7 +189,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
             .map(|i| (i, false))
             .collect::<VecDeque<_>>(),
     );
-    let done = Mutex::new(Vec::new());
+    let done = Mutex::new(hits);
     std::thread::scope(|scope| {
         for _ in 0..jobs.min(queue.len()) {
             scope.spawn(|| loop {
@@ -226,13 +254,49 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     summarize(&done, start.elapsed().as_millis() as u64)
 }
 
-/// Share the initial lookup across checks. Queued checks must validate
-/// the result again after acquiring the lock.
-fn read_once(root: &Path, checks: &BTreeMap<String, Check>, jobs: usize) -> Memo {
-    let runs = checks
-        .iter()
-        .filter_map(|(name, check)| parse(&check.args(name, false)[1..]).ok());
-    let all: BTreeSet<Asked> = runs.flat_map(|run| asked(&run)).collect();
+/// Validate parallel hits together before any command or output restore
+/// can change the tree. Only try locks here. Drop them all before the
+/// queue can wait for a busy key or start a child.
+fn reuse_together(
+    root: &Path,
+    store: &Store,
+    position: u64,
+    candidates: impl Iterator<Item = (crate::Run, String)>,
+    jobs: usize,
+) -> BTreeMap<String, Done> {
+    let locked: Vec<_> = candidates
+        .filter_map(|(run, key)| {
+            let guard = store.batch_lock(&key, false).ok()?;
+            Some((run, key, guard))
+        })
+        .collect();
+    let mut hits = BTreeMap::new();
+    if locked.is_empty() {
+        return hits;
+    }
+
+    // No answer from before lock acquisition can authorize reuse.
+    let fresh = read_once(root, locked.iter().flat_map(|(run, _, _)| asked(run)), jobs);
+    for (run, key, _guard) in locked {
+        let mut event = crate::blank(&run, root.to_string_lossy().into_owned());
+        event.key.clone_from(&key);
+        if let Some(event) = crate::under_lock(&run, store, root, &key, position, event, &fresh) {
+            let _ = writeln!(io::stdout(), "pass  reused {}", run.check);
+            hits.insert(
+                run.check.clone(),
+                Done {
+                    name: run.check,
+                    passed: true,
+                    event: Some(event),
+                },
+            );
+        }
+    }
+    hits
+}
+
+fn read_once(root: &Path, requests: impl Iterator<Item = Asked>, jobs: usize) -> Memo {
+    let all: BTreeSet<Asked> = requests.collect();
     let all: Vec<Asked> = all.into_iter().collect();
     let next = AtomicUsize::new(0);
     let memo = Mutex::new(Memo::new());
