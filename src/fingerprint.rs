@@ -237,7 +237,15 @@ pub fn probe(root: &Path, line: &str) -> io::Result<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::name_matches;
+    use super::{digest, name_matches};
+
+    #[test]
+    fn existing_file_fingerprints_remain_reusable() {
+        assert_eq!(
+            digest(&[b"file", &[0xa5; 4097]]),
+            "4032926a376c158c78ef7f69698dce1c9a92787215d941c550aa7f7a1f17c3ef"
+        );
+    }
 
     #[test]
     fn a_star_matches_any_run_of_characters_in_one_name() {
