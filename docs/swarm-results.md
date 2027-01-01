@@ -693,3 +693,55 @@ The in-process driver counted subprocess starts and measured parent and
 child CPU. This includes copying and hashing bundles. Compilation, agent
 work, integration review and landing are outside these timings. Requests
 were constructed to overlap. No live duplication rate follows.
+
+## Two C# slices that pass separately and fail together
+
+One author adds a volume discount and checks the price for four units.
+Another protects the price for three units. Both pass against the original
+code in their own checkouts. When the discount starts at three, the combined
+build breaks the second author's guarantee. Moving the threshold to four
+keeps both promises.
+
+Run the [regression](../tests/csharp.rs) with the .NET SDK and NuGet access.
+
+```sh
+cargo test --locked --test csharp two_green_slices -- --ignored
+```
+
+| Stage | Project source files supplied to the compiler | Required outcome |
+| --- | ---: | --- |
+| Concurrent individual checks | 2 + 2 | Each runs one passing test |
+| Ordinary combined build | 12 | The four-unit test passes and the three-unit test fails |
+| Ordinary build after repair | 12 | All ten tests pass |
+
+The fixture records MSBuild's Compile items before CoreCompile and compares
+the project's own files with the expected lists. It excludes the SDK entry
+point and generated sources. The two authors omit 20 of 24 project file
+inputs across the first two compilations. Both ordinary gates remain intact.
+File counts do not measure compiler time.
+
+### Cost through a combined result
+
+In a separate historical replay, one two-file C# test repair was split into
+two concurrent filtered test commands on warm copies of the same parent.
+Each participant changed one file. A third ordinary project build always
+tested both edits together. The parent already failed one case. The repair
+removed that case from one theory and added checks to another test. This
+workload measures verification cost only. It supplies no collision credit.
+
+| First arm | Ordinary through combined result | Slices through combined result |
+| --- | ---: | ---: |
+| Ordinary | 301.91 s | 149.63 s |
+| Slices | 217.72 s | 108.61 s |
+
+On one shared Mac with .NET 10.0.302, the slices compiled one and two
+of 1,621 test project files. Across the two pairs, time to both individual
+results fell from 270.79 to 18.55 seconds. Including the combined build,
+elapsed time fell from 519.63 to 258.24 seconds (50.3%). All four combined
+test assemblies were byte-identical. The same seven and 24 cases passed
+together. The associated portable PDBs matched the intended source edits.
+
+The historical sources are private. The public regression above checks the
+mechanism independently. Setup builds, authoring, review and release are
+outside these timings. Child CPU accounting was inconsistent. Two repeats
+on a busy host cannot establish live throughput or cost per accepted change.
