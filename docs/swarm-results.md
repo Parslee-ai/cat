@@ -334,3 +334,54 @@ abandoned. One comparison per pair on a busy host cannot establish live
 frequency, compiler savings, blocked time or accepted throughput.
 To reproduce the skip, stale, repair and audit checks with local fixtures
 run `python3 -m unittest test_batch test_staged` in `bench/swarm`.
+
+## Correct a selection before it runs
+
+In seven days of local Rust verification receipts, three corrected
+requests replaced a single unmatched name. Two had the same tree before
+and after correction. They repeated four and seven named passes. The
+third changed trees, so we counted no avoidable work on that retry.
+These were self-reported requests. No historical C# typo rate is known.
+
+[Screen names at admission](../tools/README.md#join-test-requests-before-admission)
+when an entire selection must be corrected together. We replayed one
+of the five-name Rust requests on a later libtest binary. C# used a
+deliberately wrong name among 54 methods covering 55 reviewed cases.
+The host submitted the intended selection after the first response in
+both modes. It knew the correction and never inferred a replacement.
+Both workers required a fresh complete result on the corrected selection.
+
+| Four correction pairs | Default elapsed | Screened elapsed | Default CPU | Screened CPU | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust | 23.50 s | 14.15 s | 16.25 s | 10.14 s | 4/4 |
+| C# | 60.20 s | 54.00 s | 53.22 s | 46.83 s | 3/4 |
+
+Rust ran 36 individual tests by default and 20 with screening. The
+default worker rejected incomplete results even though libtest exited
+successfully. C# already rejected an unknown method before starting
+VSTest. Both modes ran 220 cases. Earlier rejection saved validation
+work and bundle reads on four unusable requests.
+
+Each arm started a fresh worker with one slot, a 64-name limit and full
+startup hashing. We alternated which mode ran first in balanced order.
+Elapsed includes worker startup, selection, correction, verification
+and shutdown. CPU counts reaped children of the driver. Other trials
+and builds ran concurrently on this Mac. Timing does not include
+deciding how to repair the name or prove a gain in live throughput.
+
+**Leave screening off for routine requests.** On a separate four-pair
+comparison with correct names, Rust elapsed rose from 9.55 to 11.30
+seconds and C# from 38.70 to 42.04. CPU rose from 9.05 to 9.50 and
+44.06 to 46.36 seconds respectively. Screening was slower in four Rust
+and three C# pairs. Under just these timings, the fraction of submissions
+requiring correction would have to exceed about 16% in Rust or 35% in C#
+to save elapsed time. Divide the clean penalty by that penalty plus the
+correction saving. This is a sensitivity calculation on two bundles.
+Use a local comparison before enabling the option. The sample does not
+justify a general rollout.
+
+To reproduce the safety check, run
+`python3 -m unittest test_admit.AdmissionTests.test_screen_cli_executes_no_partial_selection`
+in `bench/swarm`. It compiles a Rust harness, submits one missing name
+alongside a valid test and corrects the selection to include a failing
+test. Only the corrected group may run. Neither request may get a pass.

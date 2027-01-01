@@ -192,6 +192,24 @@ ID required by each caller and require all its observed passes. Send
 withdrawals separately. Never combine tests that require separate processes
 or independent observations. Do not hold requests to fill a list.
 
+When a wrong test name would force everyone to repeat an expensive
+selection, add `--screen-names`. The Rust worker lists the trusted libtest
+binary once at startup. C# uses the reviewed `--cases` inventory and
+checks the assembly digest. Both require startup hashing. Omit
+`--expected-bundle`. Discovery can cost more than running small tests.
+See the [correction replay](../docs/swarm-results.md#correct-a-selection-before-it-runs).
+
+For example, if the host sends the ready list above and only
+`tests::price` is listed, b2 receives `unlisted` and a1 and b1 receive
+`not-admitted`. No member of that submission takes a slot. Have the
+owner verify the intended name, then resubmit the full corrected list
+with new IDs. Never drop the missing test, guess a replacement or use
+these messages as passing evidence. Independent callers who need their
+own results regardless of a peer's name should send separate lines.
+This check only screens membership. The usual validation of ID, syntax
+and bundle still applies per request. A listed test can be ignored,
+fail, or yield an unexpected result. Require actual execution evidence.
+
 With the default limit, the first request starts immediately if capacity is free.
 Another request for a running test joins without taking a slot. Withdrawing releases only that
 consumer. Pending work starts in arrival order as slots free up. By default
