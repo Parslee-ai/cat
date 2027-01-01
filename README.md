@@ -96,6 +96,22 @@ cat-tool check --shadow    # run them all, and compare with what would be reused
 A check runs when one of its inputs differs from every pass on record, in any
 worktree. Otherwise its pass is reused, and the output says so.
 
+To measure a participant's whole batch, give each invocation a fresh path
+outside the checkout, for example `cat-tool check --report ../trial-1.json`.
+The parent directory must exist. CAT writes the report after checks finish,
+even on a failed check. A write error fails the invocation and existing files
+are never overwritten. Discard missing or incomplete reports.
+
+Schema 1 records the Unix start time in milliseconds and monotonic
+`elapsed_ms` from argument handling through check completion, including
+input discovery and queueing. It excludes process startup and report writing.
+`jobs` is the concurrency limit and `declared` counts all configured checks.
+Only selected checks appear in `checks`, keyed by name, with their final
+`passed` verdict and event details. A null event means evidence is missing.
+Keep names and input keys private. Separate shadow runs from normal runs.
+Overlapping checks share time, so adding their durations cannot tell you
+how soon the combined change passed. Measure that gate separately.
+
 ### Require the selected tests to pass
 
 A runner can exit successfully when it finds zero tests. A generic command

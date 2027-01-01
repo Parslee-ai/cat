@@ -78,12 +78,29 @@ impl Check {
 }
 
 pub fn command(args: &[String]) -> Result<ExitCode, String> {
+    let started_ms = crate::now();
+    let start = Instant::now();
+    let mut report_path = None;
     let (mut shadow, mut list, mut jobs, mut names) = (false, false, JOBS, Vec::new());
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--shadow" => shadow = true,
             "--list" => list = true,
+            "--report" => {
+                let file = rest
+                    .next()
+                    .filter(|f| !f.is_empty() && !f.starts_with('-'))
+                    .ok_or("--report needs a new file name")?;
+                if report_path.is_some() {
+                    return Err("give --report only once".into());
+                }
+                report_path = Some(
+                    std::env::current_dir()
+                        .map_err(|e| e.to_string())?
+                        .join(file),
+                );
+            }
             "--jobs" => {
                 jobs = rest
                     .next()
@@ -95,6 +112,9 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
             name => names.push(name.to_string()),
         }
     }
+    if list && report_path.is_some() {
+        return Err("--list runs no checks to report".into());
+    }
     let root = worktree();
     let root = Path::new(&root);
     // Each check runs there, and so must everything worked out for it.
@@ -103,6 +123,7 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
     let mut checks = toml::from_str::<Config>(&text)
         .map_err(|e| format!("{FILE}: {e}"))?
         .check;
+    let declared = checks.len();
     if let Some(name) = names.iter().find(|name| !checks.contains_key(*name)) {
         return Err(format!("{FILE} has no check named {name}"));
     }
@@ -118,7 +139,41 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    Ok(run_all(root, &checks, shadow, jobs))
+    let done = run_all(root, &checks, shadow, jobs);
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let status = summarize(&done, elapsed_ms);
+    if let Some(file) = report_path {
+        // Never reconstruct a batch from event timestamps. Other invocations
+        // can overlap it, and a missing handoff must remain visible.
+        let results: BTreeMap<_, _> = done
+            .iter()
+            .map(|result| {
+                let evidence = result.event.as_ref().map(|e| {
+                    serde_json::json!({
+                        "key": e.key,
+                        "decision": e.decision,
+                        "status": e.status,
+                        "unknown": e.unknown,
+                        "ran_ms": e.ran_ms,
+                        "waited_ms": e.waited_ms,
+                        "agreed": e.agreed,
+                    })
+                });
+                (
+                    &result.name,
+                    serde_json::json!({"passed": result.passed, "event": evidence}),
+                )
+            })
+            .collect();
+        let report = serde_json::json!({
+            "schema": 1, "started_ms": started_ms, "elapsed_ms": elapsed_ms,
+            "jobs": jobs, "shadow": shadow, "declared": declared, "checks": results,
+        });
+        std::fs::File::create_new(&file)
+            .and_then(|mut f| writeln!(f, "{report}"))
+            .map_err(|e| format!("cannot save report {}: {e}", file.display()))?;
+    }
+    Ok(status)
 }
 
 struct Done {
@@ -127,8 +182,7 @@ struct Done {
     event: Option<Event>,
 }
 
-fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: usize) -> ExitCode {
-    let start = Instant::now();
+fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: usize) -> Vec<Done> {
     let mut queue: Vec<(&String, &Check)> = checks.iter().collect();
     // The slowest first, so a long one is not left to run alone at the end.
     let store = open_store().ok();
@@ -251,7 +305,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
             named.join(", ")
         );
     }
-    summarize(&done, start.elapsed().as_millis() as u64)
+    done
 }
 
 /// Validate parallel hits together before any command or output restore

@@ -60,6 +60,7 @@ cat-tool check [name]...  Runs the checks declared in cat.toml, side by side,
                        reusing each pass whose inputs are unchanged
     --jobs <n>       how many at once (4 by default)
     --shadow         run them all, and compare with what would have been reused
+    --report <file>  write batch timing and final results to a new JSON file
     --list           print them and run nothing
 cat-tool inputs [--toml <name>] -- <command>...  Runs it and lists the files it
                        read and the folders it listed, or prints them as an
