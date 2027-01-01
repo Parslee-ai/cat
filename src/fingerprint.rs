@@ -260,7 +260,18 @@ pub fn remembered(path: &Path) -> io::Result<String> {
             }
         }
     }
-    let found = digest(&[&fs::read(path)?]);
+    let bytes = match (fs::read(path), &before) {
+        // `sudo` may be started but not read. What the system says of it changes
+        // whenever the file does, and is enough to tell.
+        (Err(e), Some(before))
+            if e.kind() == io::ErrorKind::PermissionDenied
+                && untouched(path).as_ref() == Some(before) =>
+        {
+            return Ok(digest(&[b"unreadable", before.as_bytes()]));
+        }
+        (bytes, _) => bytes?,
+    };
+    let found = digest(&[&bytes]);
     if let (Some(before), Some(note)) = (before, note) {
         if untouched(path).as_ref() == Some(&before) {
             // Only saves time, so a note that cannot be written is no error.
@@ -372,5 +383,39 @@ mod tests {
         ] {
             assert_eq!(name_matches(pattern, name), expected, "{pattern} {name}");
         }
+    }
+
+    /// As `sudo` is on macOS: a check whose script starts it would never be reused.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_may_not_be_read_is_known_by_what_the_system_says_of_it() {
+        use std::fs::{metadata, read, remove_file, set_permissions, write, File, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::env::temp_dir().join(format!("cat-unreadable-{}", std::process::id()));
+        let allow = |mode| set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        let settle = || std::thread::sleep(std::time::Duration::from_secs(5));
+        write(&file, "one").unwrap();
+        let written = metadata(&file).unwrap().modified().unwrap();
+        allow(0o111);
+        if read(&file).is_ok() {
+            // Nothing is unreadable to root.
+            return remove_file(&file).unwrap();
+        }
+        assert!(
+            super::remembered(&file).is_err(),
+            "changed too recently to tell"
+        );
+        settle();
+        let first = super::remembered(&file).unwrap();
+        assert_eq!(super::remembered(&file).unwrap(), first);
+        // As long as before, in the same file, and with its old time put back.
+        allow(0o644);
+        write(&file, "two").unwrap();
+        let edited = File::options().write(true).open(&file).unwrap();
+        edited.set_modified(written).unwrap();
+        allow(0o111);
+        settle();
+        assert_ne!(super::remembered(&file).unwrap(), first);
+        remove_file(&file).unwrap();
     }
 }
