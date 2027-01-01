@@ -135,9 +135,23 @@ data, repeated IDs, changing labels, skips or incompatible test isolation.
 The check rejects mismatches. It never authorizes a partial group or
 a whole gate based on matching totals.
 
-When several callers need overlapping methods at once, the
+If two compatible requests are ready on the same fixed build, give the
+standalone checker both reviewed inventories and list each method once.
+For example, the first caller needs Price and Tax and the second needs
+Tax and Total.
+
+```sh
+python3 tools/exact.py csharp bundle/Price.Tests.dll Price.Tests.Price Price.Tests.Tax Price.Tests.Total --cases first.json --cases second.json
+```
+
+Both lists must pin the same assembly and agree on every case of Tax.
+The checker rejects disagreements over IDs, labels or row membership
+before launching VSTest. When caching the command, declare both files
+as inputs. Use a pass only if the whole command succeeds. Preserve independent gates.
+
+For requests arriving while a check is underway, the
 [shared worker](tools/README.md#join-test-requests-before-admission)
-accepts the same inventory inside its bundle. Each selected method
+accepts one complete inventory inside its bundle. Each selected method
 requires every listed case. Tests reading a build checkout through
 `CallerFilePath` can still depend on files outside the copied bundle.
 
