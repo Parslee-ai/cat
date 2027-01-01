@@ -48,9 +48,12 @@ def identifiers(patch):
 
 
 def location(repo):
-    common = git(
-        repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
-    ).stdout.rstrip("\n")
+    common, prefix = git(
+        repo, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix"
+    ).stdout.splitlines()
+    if prefix:
+        # A subdirectory pathspec must not populate a repository-wide key.
+        raise ValueError("repository subdirectory")
     scope = hashlib.sha256(os.fsencode(Path(common).resolve())).hexdigest()
     root = (
         Path(os.environ["CAT_STORE"])
@@ -140,11 +143,63 @@ def missing_tokens(repo, base, head, paths):
     )
     raw, patch = result.stdout.split("\0\0", 1)
     entries = raw_entries(raw)
+    if {path for _, path in entries} != set(paths):
+        raise ValueError("unexpected paths")
+    yield from patch_tokens(entries, patch)
+
+
+def patch_tokens(entries, patch):
     parts = re.split(r"(?m)^diff --git ", patch)
-    if parts[0] or {path for _, path in entries} != set(paths):
+    if parts[0]:
         raise ValueError("unexpected patch")
     for entry, part in zip(entries, parts[1:], strict=True):
         yield entry, identifiers("diff --git " + part)
+
+
+def cold_changes(repo, pairs, lang):
+    # Supply the fork as the sole parent, including for merge commits. Force
+    # a header even for empty diffs and validate every ID before publication.
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            repo,
+            "diff-tree",
+            "--stdin",
+            "-r",
+            "--always",
+            "--format=%x00%x00CAT:%H",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--unified=0",
+            "--",
+            "*.rs" if lang == "rust" else "*.cs",
+        ],
+        input="".join(f"{head} {base}\n" for base, head in pairs),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    # Double NUL cannot occur in a raw path. Git separates raw data
+    # from each patch with double NUL followed by "diff --git ".
+    prefix, *records = result.stdout.split("\0\0CAT:")
+    if prefix:
+        raise ValueError("unexpected batch prefix")
+    for (base, head), record in zip(pairs, records, strict=True):
+        oid, sep, body = record.partition("\0")
+        if not sep or oid != head:
+            raise ValueError("unexpected batch head")
+        if body:
+            raw, patch = body.removeprefix("\n").split("\0\0", 1)
+            entries = raw_entries(raw)
+            updates = list(patch_tokens(entries, patch))
+        else:
+            raw, entries, updates = "", [], []
+        yield f"change {lang} {base} {head}", raw, entries, updates
 
 
 def indexed(db, repo, pairs, lang):
@@ -174,7 +229,12 @@ def indexed(db, repo, pairs, lang):
     db.execute(
         "CREATE TABLE IF NOT EXISTS entries(key TEXT PRIMARY KEY, data BLOB, digest BLOB)"
     )
-    manifests = [manifest(db, repo, b, h, lang) for b, h in pairs]
+    cold = len(pairs) > 1 and not db.execute("SELECT 1 FROM entries LIMIT 1").fetchone()
+    if cold:
+        records = list(cold_changes(repo, pairs, lang))
+        manifests = [entries for _, _, entries, _ in records]
+    else:
+        manifests = [manifest(db, repo, b, h, lang) for b, h in pairs]
     paths = sorted({p for entries in manifests for _, p in entries})
     if paths:
         attrs = subprocess.run(
@@ -186,6 +246,14 @@ def indexed(db, repo, pairs, lang):
         )
         if attrs.stdout != "".join(p + "\0diff\0unspecified\0" for p in paths):
             raise ValueError("custom attributes")
+    if cold:
+        # Keep Git work outside the write lock. Publish only after checking
+        # the complete batch and every path's active diff attributes.
+        with db:
+            for key, raw, _, updates in records:
+                save(db, key, raw)
+                for (meta, _), words in updates:
+                    save(db, meta, sorted(words))
     changes = []
     for (base, head), entries in zip(pairs, manifests):
         tokens = set()

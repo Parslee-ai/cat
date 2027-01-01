@@ -230,6 +230,32 @@ and unexpected stacked pairs. Only the first seed starts with empty indexes.
 The target is at least 1.5× faster median full scans without slowing down
 the default five-result request.
 
+### Cold collection on independent branches
+
+Add `--cold` to the independent-branch command above. With this flag the
+default is to rank all 496 pairs. Add `--screen` for the first five results
+or `--distinct-trees` to include screening with tree comparisons. Use a
+baseline checkout of 5e825f9 to reproduce the cold collection comparison.
+
+For each of eight trials, each arm starts a fresh CLI with an empty CAT
+store, then calls the CLI again with the same store. The order alternates
+between arms. Git objects and filesystem caches may already be warm.
+Report cold and warm medians separately. The target is at least 1.5×
+faster cold ranking with identical output and no material warm regression.
+
+On a shared M5 Max, the 32-head Rust CLI comparison gave these median
+elapsed times in seconds. All 32 paired requests returned identical bytes
+without fallback. The initial collection used one Git diff-tree process
+instead of 53 individual diffs. The batch holds the combined diff in memory.
+
+| CLI request | Previous cold | Batched cold | Previous warm | Batched warm |
+| --- | ---: | ---: | ---: | ---: |
+| Rank all 496 pairs | 1.950 | 0.546 | 0.538 | 0.451 |
+| First five with distinct-tree screening | 3.309 | 1.238 | 0.993 | 0.997 |
+
+Warm runs use the same incremental algorithm in both versions. Treat
+small differences as timing variation on the shared host.
+
 ### Screening distinct trees
 
 Add `--distinct-trees` to the independent-branch benchmark above to compare

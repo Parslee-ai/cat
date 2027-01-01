@@ -31,7 +31,14 @@ def main():
         action="store_true",
         help="also compare both merge orders for repeated controls",
     )
+    parser.add_argument(
+        "--cold",
+        action="store_true",
+        help="use fresh indexes for eight independent cold/warm pairs",
+    )
     args = parser.parse_args()
+    if args.cold and not args.independent:
+        parser.error("--cold needs --independent")
     if args.distinct_trees:
         args.screen = True
     tip = snapshot(args.repo, args.tip)
@@ -53,7 +60,8 @@ def main():
             bases = git(args.repo, "merge-base", "--all", tip, head).stdout.splitlines()
             if len(bases) != 1 or bases[0] == head:
                 parser.error("need one fork point and an unlanded change per head")
-        args.screen = True
+        if not args.cold:
+            args.screen = True
         print(json.dumps(dict(base=tip, heads=heads)), flush=True)
     else:
         ids = git(
@@ -66,7 +74,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as directory:
 
-        def compare(label, base, heads, reverse=False, top=496):
+        def compare(label, base, heads, reverse=False, top=496, store=directory):
             options = ["rust", "--repo", args.repo, "--base", base, "--top", str(top)]
             if args.screen:
                 options.append("--screen")
@@ -79,7 +87,7 @@ def main():
             for arm in [1, 0] if reverse else [0, 1]:
                 env = dict(
                     os.environ,
-                    CAT_STORE=str(Path(directory) / str(arm)),
+                    CAT_STORE=str(Path(store) / str(arm)),
                     PYTHONDONTWRITEBYTECODE="1",
                 )
                 cmd = [sys.executable, roots[arm] / "tools/rank.py", *options]
@@ -95,7 +103,8 @@ def main():
                 or report["base"] != base
                 or report["heads"] != heads
                 or report["pairs"] != 496
-                or (args.independent and report["stacked"])
+                or (args.independent and args.screen and report["stacked"])
+                or (not args.screen and len(report["candidates"]) != 496)
                 or (
                     not args.independent
                     and len(report["stacked" if args.screen else "candidates"]) != 496
@@ -125,6 +134,17 @@ def main():
                 ),
                 flush=True,
             )
+
+        if args.cold:
+            cold, warm = [], []
+            top = 5 if args.screen else 496
+            for i in range(8):
+                store = Path(directory) / str(i)
+                cold.append(compare("cold", tip, heads, i % 2 == 1, top, store))
+                warm.append(compare("warm", tip, heads, i % 2 == 0, top, store))
+            summary("cold", cold)
+            summary("warm", warm)
+            return
 
         if args.independent:
             for top in (5, 496):
