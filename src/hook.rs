@@ -159,14 +159,53 @@ fn is_setting(word: &str) -> bool {
     })
 }
 
+/// What a path runs: `git` for `/usr/bin/git`.
+fn program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// How many words come before the program a command really runs.
+fn wrappers(words: &[&str]) -> usize {
+    const WRAPPERS: [&str; 15] = [
+        "env",
+        "command",
+        "builtin",
+        "exec",
+        "nohup",
+        "nice",
+        "time",
+        "sudo",
+        "stdbuf",
+        "xargs",
+        "caffeinate",
+        "timeout",
+        "gtimeout",
+        "then",
+        "else",
+    ];
+    let mut wrapped = false;
+    words
+        .iter()
+        .take_while(|word| {
+            let number = word.starts_with(|digit: char| digit.is_ascii_digit());
+            let wrapper = WRAPPERS.contains(&program(word));
+            wrapped |= wrapper;
+            wrapper
+                || is_setting(word)
+                || wrapped && (number || word.starts_with('-') && **word != "--")
+        })
+        .count()
+}
+
 /// Whether a command may put work where others get it, or decide that it can go.
 fn lands(words: &[&str]) -> bool {
-    const GIT: [&str; 9] = [
+    const GIT: [&str; 10] = [
         "commit",
         "push",
         "merge",
         "rebase",
         "cherry-pick",
+        "revert",
         "stash",
         "tag",
         "am",
@@ -175,59 +214,61 @@ fn lands(words: &[&str]) -> bool {
     const SCRIPTS: [&str; 9] = [
         "land", "deploy", "publish", "release", "validate", "gate", "push", "merge", "ci",
     ];
-    match words.first() {
-        Some(&"git") => words.iter().any(|word| GIT.contains(word)),
-        Some(&("gh" | "az" | "glab")) => true,
-        _ => words
+    // Wherever `git` stands, since what runs it may be unknown here.
+    let git = words.iter().position(|word| program(word) == "git");
+    let in_text = |word: &&str| {
+        word.split_once("git ").is_some_and(|(_, rest)| {
+            rest.split(|letter: char| !letter.is_alphanumeric())
+                .any(|word| GIT.contains(&word))
+        })
+    };
+    git.is_some_and(|at| words[at..].iter().any(|word| GIT.contains(word)))
+        || words
+            .iter()
+            .any(|word| ["gh", "az", "glab"].contains(&program(word)))
+        || words.iter().any(in_text)
+        || words
             .iter()
             .filter(|word| !word.starts_with('-'))
             .take(2)
             .any(|word| {
-                let name = word.rsplit('/').next().unwrap_or(word).to_lowercase();
-                name.split(|letter: char| !letter.is_alphanumeric())
+                program(word)
+                    .to_lowercase()
+                    .split(|letter: char| !letter.is_alphanumeric())
                     .any(|part| SCRIPTS.contains(&part))
-            }),
-    }
+            })
 }
 
 /// Where the one `dotnet test` in `script` starts. `Err` leaves it all alone.
 fn find(script: &str, base: usize, found: &mut Vec<usize>) -> Result<(), ()> {
     for command in commands(script).ok_or(())? {
-        let skip = command
-            .iter()
-            .take_while(|word| is_setting(&word.text))
-            .count();
-        let mut rest = &command[skip..];
-        if let [first, limit, more @ ..] = rest {
-            if first.text == "timeout"
-                && limit.text.starts_with(|digit: char| digit.is_ascii_digit())
-            {
-                rest = more;
-            }
-        }
-        let words: Vec<&str> = rest.iter().map(|word| word.text.as_str()).collect();
-        const BLOCKS: [&str; 9] = [
-            "for", "while", "until", "function", "case", "select", "{", "eval", "trap",
+        let all: Vec<&str> = command.iter().map(|word| word.text.as_str()).collect();
+        let skip = wrappers(&all);
+        let (rest, words) = (&command[skip..], &all[skip..]);
+        const BLOCKS: [&str; 10] = [
+            "for", "while", "until", "function", "case", "select", "do", "{", "eval", "trap",
         ];
-        if words.first().is_some_and(|word| BLOCKS.contains(word)) || lands(&words) {
+        // A program named by a variable could be any program.
+        let unknown = |word: &&str| BLOCKS.contains(word) || word.starts_with('$');
+        if words.first().is_some_and(unknown) || lands(words) {
             return Err(());
         }
         // A wrapper such as a machine-wide lock: `lock run -- dotnet test`.
-        let after = words
-            .iter()
-            .position(|word| *word == "--")
-            .map_or(0, |at| at + 1);
-        let from = if words.first() == Some(&"dotnet") {
-            0
-        } else {
-            after
+        let from = match words.iter().position(|word| *word == "--") {
+            Some(at) if words[0] != "dotnet" => at + 1 + wrappers(&words[at + 1..]),
+            _ => 0,
         };
         let (rest, words) = (&rest[from..], &words[from..]);
-        if lands(words) {
+        if words.first().is_some_and(unknown) || lands(words) {
             return Err(());
         }
-        match words {
-            ["dotnet", "test", project, options @ ..] => {
+        let Some(first) = words.first() else { continue };
+        match program(first) {
+            "dotnet" => {
+                // Another build or test here may depend on what this one leaves.
+                let ["dotnet", "test", project, options @ ..] = words else {
+                    return Err(());
+                };
                 let filtered = options
                     .iter()
                     .any(|word| *word == "--filter" || word.starts_with("--filter="));
@@ -244,14 +285,15 @@ fn find(script: &str, base: usize, found: &mut Vec<usize>) -> Result<(), ()> {
                 }
                 found.push(base + rest[0].start);
             }
-            // A shell reading a script from its input, which is not read here.
-            ["bash" | "sh" | "zsh"] | ["bash" | "sh" | "zsh", "-s", ..] => return Err(()),
-            // Another build or test here may depend on what this one leaves.
-            ["dotnet", ..] => return Err(()),
-            ["bash" | "sh" | "zsh", "-c" | "-lc", _, ..] => {
-                let (start, inner) = rest[2].quoted.as_ref().ok_or(())?;
-                find(inner, base + start, found)?;
-            }
+            "bash" | "sh" | "zsh" | "dash" => match words[1..] {
+                ["-c" | "-lc", _, ..] => {
+                    let (start, inner) = rest[2].quoted.as_ref().ok_or(())?;
+                    find(inner, base + start, found)?;
+                }
+                // A script in a file. Otherwise it is given in a way not read here.
+                [file, ..] if !file.starts_with(['-', '<']) => {}
+                _ => return Err(()),
+            },
             _ => {}
         }
     }
@@ -323,6 +365,8 @@ mod tests {
         goes_at("bash -c \"cd $DIR && @dotnet test Api.Tests --filter Name~A\"");
         goes_at("python3 - <<'E'\nopen('dotnet test').write(\"it's $(odd)\")\nE\n@TEST");
         goes_at("cat <<-E > a\n\tx (\n\tE\n# isn't read\ngit diff --stat; @TEST");
+        goes_at("git status; git add -A; time env A=1 @TEST");
+        goes_at("lock run -- timeout 60 @TEST; bash ./show.sh");
         goes_at("echo é; @dotnet test Api.Tests --filter=Name~A \\\n  -v q");
     }
 
@@ -336,6 +380,22 @@ mod tests {
             "TEST && bash scripts/deploy.sh",
             "bash -c 'TEST && git push'",
             "lock run -- bash -c 'git commit -m x'; TEST",
+            "TEST && /usr/bin/git commit -m x",
+            "TEST && env git commit -m x",
+            "TEST && env -u A B=1 /usr/bin/git push",
+            "TEST && command git -C .. push",
+            "TEST && echo x | xargs git commit -m",
+            "TEST && bash -x -c 'git push'",
+            "TEST && /bin/bash -c 'git push'",
+            "TEST && bash <<< 'git push'",
+            "TEST && $GIT commit -m x",
+            "TEST && env A=1 B=2 ./scripts/deploy.sh",
+            "if true; then git push; fi; TEST",
+            "lock run -- env git push; TEST",
+            "lock run -- timeout 5 ./land.sh && TEST",
+            "TEST && python3 -c 'run(\"git push\")'",
+            "TEST && /usr/bin/gh pr merge 5",
+            "/usr/bin/dotnet build && TEST",
         ] {
             left_alone(script);
         }
