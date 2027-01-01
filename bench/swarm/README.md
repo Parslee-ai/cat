@@ -478,6 +478,48 @@ every changed answer. Preserve old behavior checks on the base and run
 the agreed expectations on the candidate. Never silently rewrite tests,
 hold a submission to improve lead time or waive an integration gate.
 
+### Check a shared limit before any build
+
+If the assignments already reserve quantities from a common pool, supply
+the **remaining** capacity at the pinned base and the additional units
+each change will consume. For example, three components each request two
+connections from five remaining slots.
+
+```json
+[
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  {"limits": [["connections", 5]]},
+  [[0, 2]],
+  [[0, 2]],
+  [[0, 2]]
+]
+```
+
+Use the same `assign.py` and `delivery.py` commands as for examples.
+Here every pair fits. The whole plan exceeds resource 0 by one unit.
+`assign.py` returns `over-budget` (exit 1), the amount over and the
+contributing [participant, selection] positions. After agreeing to
+reduce the third reservation to one, run with `--original` to detect
+a changed limit or lost selection. `within-budget` (exit 0) means only
+that the supplied quantities fit. Invalid inputs are inconclusive (exit 2).
+
+Use a distinct resource name per pool and one [resource index, units]
+entry per affected pool in each assignment. Amounts are nonnegative
+integers in the same units. Keep zero rows when revising a reservation
+down to zero. Do not assume a future release of capacity or count
+mutually exclusive alternatives as simultaneous claims. Verify the
+amounts and ownership separately. CAT cannot infer them from code,
+allocate resources, enforce a limit or replace the combined gate.
+
+Each contributor receives one notice per exceeded resource. Its
+`members` lists all contributing participant indices, including the
+recipient. Its `selections` identifies that recipient's row. Acknowledge
+before the **first submission by any contributor**. An unrelated
+participant's submission has no effect. All contributors must submit
+for a complete audit. A single contributor can also exceed a limit.
+Only count an interaction after independent controls and reproduction.
+See the [three-author trial](../../docs/swarm-results.md#check-the-group-before-compilation).
+
 ### Measure receipt before submission
 
 A successful send does not establish that an author saw the warning.
@@ -496,7 +538,7 @@ outcomes = audit(*binding, records)
 Give each dispatch a fresh task ID, even on retry. Supply distinct
 opaque participant IDs in assignment order. For each token in
 `messages`, send only that token and its associated message to the
-participant at `recipient`. The peer number and selection positions
+participant at `recipient`. For example plans the peer number and selection positions
 are zero-based. Each message covers one affected partner and gives
 only the recipient's own positions. Keep tokens private. They identify
 the dispatch and plan but confer no authority.

@@ -67,6 +67,27 @@ print('PASS')""")
         self.assertEqual(result["result"], "pass")
         self.assertEqual(len(result["cases"]), 5)
 
+    def test_pinned_batch_verifies_all_ids_together_and_rejects_missing(self):
+        import subprocess
+
+        base, *heads = [snapshot(self.root, ref) for ref in ["base", *self.heads]]
+        cmd = [sys.executable, "-c", "print('PASS')"]
+        with patch("replay.git", wraps=git) as run:
+            report = batch(self.root, base, heads, cmd, objects=True)
+        self.assertEqual(report["result"], "pass")
+        pins = [
+            c.args
+            for c in run.call_args_list
+            if c.args[1:3] == ("rev-parse", "--revs-only")
+        ]
+        self.assertEqual(len(pins), 2)
+        self.assertEqual(pins[0], pins[1])
+        self.assertEqual(pins[0][4:], tuple(h + "^{commit}" for h in [base, *heads]))
+        with self.assertRaises(subprocess.CalledProcessError):
+            batch(self.root, base, [heads[0], "0" * len(base)], cmd)
+        with self.assertRaisesRegex(ValueError, "already included"):
+            batch(self.root, heads[0], [base, heads[1]], cmd)
+
     def test_moving_head_invalidates_report(self):
         with patch(
             "replay.snapshot",
