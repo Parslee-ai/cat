@@ -78,6 +78,29 @@ pub struct Event {
     pub agreed: Option<bool>,
     /// No stable input identity could be established for this observation.
     pub unknown: bool,
+    /// What differed from the closest earlier pass, the first few by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// How many differed in all.
+    #[serde(default)]
+    pub changed_count: usize,
+}
+
+impl Record {
+    /// Every dependency that was added, removed or is different now.
+    pub fn differences(&self, program: &Parts, inputs: &Parts) -> Vec<String> {
+        let current = |name: &str| program.get(name).or_else(|| inputs.get(name));
+        let gone = self
+            .parts
+            .iter()
+            .filter(|(name, value)| current(name) != Some(*value))
+            .map(|(name, _)| name);
+        let added = program
+            .keys()
+            .chain(inputs.keys())
+            .filter(|name| !self.parts.contains_key(*name));
+        gone.chain(added).cloned().collect()
+    }
 }
 
 /// Passes after which a check that failed at random is trusted again: it may

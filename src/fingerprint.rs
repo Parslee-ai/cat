@@ -2,10 +2,12 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub fn digest(parts: &[&[u8]]) -> String {
     let mut hash = Sha256::new();
@@ -216,6 +218,108 @@ fn executable(meta: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn executable(_: &fs::Metadata) -> bool {
     false
+}
+
+/// The contents of the program a command starts. Its version can stay the same
+/// when it is rebuilt or replaced. Where it is installed does not matter.
+pub fn program(root: &Path, name: &str) -> io::Result<String> {
+    match find_program(root, name, std::env::var_os("PATH")) {
+        Some(path) => {
+            remembered(&path).map_err(|e| io::Error::new(e.kind(), format!("program {name}: {e}")))
+        }
+        // Starting it says what is wrong better than this can.
+        None => Ok("not found".into()),
+    }
+}
+
+static PROGRAMS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where digests of programs are kept between runs.
+pub fn remember_programs_in(folder: PathBuf) {
+    let _ = PROGRAMS.set(folder);
+}
+
+/// A runtime can be over 100 MB, and is read for every check that names it. Its
+/// digest is kept for as long as the system says the file was not touched.
+fn remembered(path: &Path) -> io::Result<String> {
+    let before = untouched(path);
+    let note = PROGRAMS
+        .get()
+        .map(|folder| folder.join(digest(&[path.as_os_str().as_encoded_bytes()])));
+    if let (Some(before), Some(note)) = (&before, &note) {
+        let text = fs::read_to_string(note).unwrap_or_default();
+        if let Some((state, found)) = text.split_once('\n') {
+            if state == before && found.len() == 64 {
+                return Ok(found.into());
+            }
+        }
+    }
+    let found = digest(&[&fs::read(path)?]);
+    if let (Some(before), Some(note)) = (before, note) {
+        if untouched(path).as_ref() == Some(&before) {
+            // Only saves time, so a note that cannot be written is no error.
+            let new = note.with_extension(std::process::id().to_string());
+            let _ = note.parent().map(fs::create_dir_all);
+            let _ = fs::write(&new, format!("{before}\n{found}"));
+            let _ = fs::rename(&new, &note);
+        }
+    }
+    Ok(found)
+}
+
+/// What the system says about a file's identity and last change. A command can
+/// set the modification time back, but not the change time. `None` for a file
+/// changed so recently that a second edit could carry the same time.
+#[cfg(unix)]
+fn untouched(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    const SETTLED_S: i64 = 3;
+    let meta = fs::metadata(path).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let now = i64::try_from(now.as_secs()).ok()?;
+    (meta.ctime() + SETTLED_S < now).then(|| {
+        format!(
+            "{} {} {} {}.{} {}.{}",
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn untouched(_: &Path) -> Option<String> {
+    None
+}
+
+/// As the system looks it up: a name with a folder is used as it is, any other
+/// is the first one in `PATH` that can be started.
+fn find_program(root: &Path, name: &str, path: Option<OsString>) -> Option<PathBuf> {
+    let starts = |file: &PathBuf| {
+        fs::metadata(file)
+            .is_ok_and(|meta| meta.is_file() && (cfg!(not(unix)) || executable(&meta)))
+    };
+    let folders = if Path::new(name).components().count() > 1 || name.contains('/') {
+        vec![PathBuf::new()]
+    } else {
+        std::env::split_paths(&path?).collect()
+    };
+    folders
+        .iter()
+        .flat_map(|folder| {
+            let file = root.join(folder).join(name);
+            let suffixed = root
+                .join(folder)
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            [file, suffixed]
+        })
+        .find(starts)
 }
 
 /// Runs a command whose output names the tools in use, such as `rustc -vV`.

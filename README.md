@@ -199,12 +199,15 @@ nothing in the project it runs in.
 ## What it does
 
 - **Reuses a pass** when the command, declared files, variables and tool versions
-  are identical, and puts declared outputs back.
+  are identical, and puts declared outputs back. The program it starts, and that
+  of each tool, count by content: one rebuilt under the same version runs again.
 - **Does work once** when several worktrees ask at the same moment: the others
   wait, then reuse.
-- **Explains itself.** A run names the input that changed. A reuse names the pass
-  it relies on.
+- **Explains itself.** A run names what changed since the closest earlier pass. A
+  reuse names the pass it relies on.
 - **Measures itself.** `stats` reports what was run, reused and avoided.
+  `stats --changed` ranks the inputs that made checks run again, and says how
+  often each was the only one: that is where narrowing an entry pays.
 
 ## What the whole machine is doing
 
@@ -227,6 +230,9 @@ own total. Commands too short to be listed are the likeliest cause.
 
 Results are `supported`, not `verified`. CAT knows only the inputs it was told
 about. It doesn't detect an undeclared file, network call, clock or random value.
+Of a tool, it reads the program's own file. A library beside it, or what a wrapper
+script starts, counts only if the version or a declared input shows it. Programs
+named inside a script or a `run` line count only when `tools` names them.
 
 Start with `--shadow`: the command always runs, and CAT compares the outcome with
 what it would have reused. If the same inputs both pass and fail, in either
@@ -257,6 +263,7 @@ pattern, such as `--in 'api/**/*.props'`, so that a file added later counts too.
 ## Limits today
 
 - Results stay on one machine, in `~/.cache/cat-tool` (or `CAT_STORE`).
+  New ones are closed to other accounts.
 - CAT keeps the 50 newest passes of each check, or five when it has outputs. Removing the folder is always
   safe.
 - Inputs and outputs must be inside the folder the command runs in.
