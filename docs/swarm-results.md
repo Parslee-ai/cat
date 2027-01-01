@@ -483,3 +483,64 @@ Rust and 9.5% for C#. Across two diagnosis pairs each, CPU time including
 the driver and children fell 7.7% for Rust and **rose 5.9% for C#**.
 Other tests ran concurrently. Use the invocation counts to assess
 eliminated work. These samples cannot establish live throughput.
+
+## Withdraw only the affected consumer
+
+Two people need the same test. The author also needs two other checks and
+the reviewer needs one more. When the author changes commits, the reviewer
+still needs the shared check. [Following each checkout](../tools/README.md#drop-a-request-when-its-checkout-moves)
+lets CAT remove just the author's requests before they take a slot.
+In separate trials with a Rust harness and a .NET test assembly, a real
+commit changed after four requests queued behind a running test.
+The worker withheld the running result from its original caller, dropped
+one queued test, kept the shared test and returned both reviewer passes.
+The running test was allowed to finish.
+
+### Cost of checking
+
+In the timed comparison the commit either stayed put or changed before the
+worker received the ready list. Each arm used one slot, the same prebuilt
+bundle and a final host check of both working copies. The control already
+joins identical requests. It discards obsolete replies at the host. The
+treatment adds Git checks in the worker. Both arms produced identical
+usable replies. Neither includes a replacement build. The control does
+not receive proactive withdrawals. Use those if the host already observes
+changes.
+
+With a moved author, four distinct checks became two. With both heads
+current, all four checks ran. A limit of one runs each distinct name in
+its own process. A limit of four groups compatible tests in one process,
+even after removing two names. Each row totals four alternating pairs
+on a busy Mac, including startup, Git and driver plus child CPU.
+
+| Workload | Limit | Author moved | Elapsed seconds before → after | CPU seconds before → after |
+| --- | ---: | --- | ---: | ---: |
+| Rust short | 1 | No | 0.663 → 1.474 | 0.625 → 1.266 |
+| Rust short | 1 | Yes | 0.762 → 1.179 | 0.646 → 1.021 |
+| Rust short | 4 | No | 0.571 → 0.858 | 0.527 → 0.787 |
+| Rust short | 4 | Yes | 0.565 → 0.800 | 0.536 → 0.727 |
+| C# | 1 | No | 19.788 → 19.459 | 18.501 → 18.835 |
+| C# | 1 | Yes | 23.375 → 12.182 | 19.097 → 10.501 |
+| C# | 4 | No | 6.380 → 6.088 | 5.769 → 5.789 |
+| C# | 4 | Yes | 6.525 → 6.809 | 5.807 → 6.024 |
+| Rust acceptance | 4 | No | 70.877 → 74.440 | 41.207 → 42.395 |
+| Rust acceptance | 4 | Yes | 71.933 → 68.992 | 41.272 → 39.570 |
+
+[All 40 pairs](consumer-head.csv) include the slower runs. The longer Rust
+acceptance checks were added after seeing the cost on short tests. With
+a moved checkout these longer checks finished faster in four of four
+pairs, saving 4.1% overall. Stable checkouts took 5.0% longer overall.
+Short Rust tests lost time in every pair. The C# saving with a moved
+checkout and separate processes disappeared when tests already shared
+a process. Prefer grouping compatible tests first. Consider following
+HEAD only when obsolete work is expensive and the host does not already
+withdraw it. These timings cannot establish how often that happens or
+how long any participant actually waited.
+
+The [worker tests](../bench/swarm/test_admit.py) cover movement before
+admission, during execution and on late reuse. Run them with
+
+```sh
+cd bench/swarm
+python3 -m unittest test_admit.CheckoutTests
+```

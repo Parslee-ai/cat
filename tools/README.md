@@ -252,6 +252,47 @@ detect transient changes, external files, runtime or environment changes.
 Run trusted code only in an isolated environment. Keep all normal checks and
 compare them independently. A larger batch can mask order-dependent faults.
 
+### Drop a request when its checkout moves
+
+Use `--follow` for expensive advisory checks requested **only while a
+checkout stays on the submitted commit**. For example, let two callers
+follow separate trusted working copies while checking the same immutable
+Rust test binary.
+
+```sh
+python3 tools/admit.py rust /tmp/my-bundle test-binary --jobs 1 \
+  --follow author /path/to/author --follow reviewer /path/to/reviewer
+```
+
+With this option every request, including each member of a ready list,
+needs a registered label and the full lowercase commit ID captured by
+the host with the request. Replace HEAD_A, HEAD_B and BUNDLE below.
+The same fields work for C#.
+
+```json
+{"id":"a","checkout":"author","head":"HEAD_A","test":"tests::price","bundle":"BUNDLE"}
+{"id":"b","checkout":"reviewer","head":"HEAD_B","test":"tests::price","bundle":"BUNDLE"}
+```
+
+Before taking a slot CAT reads HEAD once per selected checkout. A moved
+request gets `stale`. An unreadable checkout gets `inconclusive`. CAT
+drops names nobody still needs. A running test can finish and serve
+the remaining subscribers. CAT checks each checkout again before
+returning individual results, including late reuse. A per-run `finished`
+event alone never authorizes a consumer to use the result. Submit
+a new ID with a newly verified bundle for the replacement revision.
+
+Keep this option off for pinned historical checks or cheap requests.
+If the host already observes superseded work, send `withdraw` promptly.
+These extra Git calls can cost more than the saved work. See the
+[measured tradeoffs](../docs/swarm-results.md#withdraw-only-the-affected-consumer).
+
+Use stable checkout roots and run the host outside any Git environment
+overrides. This checks committed HEAD at two boundaries. It cannot detect
+uncommitted edits, transient moves, changes after the read or prove that
+the build corresponds to a checkout. Keep host-side validation before
+submission and use. Keep all required landing checks.
+
 ### Account for concurrent verification
 
 For a controlled comparison run the same input and worker count twice.
