@@ -263,7 +263,10 @@ pub fn remembered(path: &Path) -> io::Result<String> {
     let bytes = match (fs::read(path), &before) {
         // `sudo` may be started but not read. What the system says of it changes
         // whenever the file does, and is enough to tell.
-        (Err(e), Some(before)) if e.kind() == io::ErrorKind::PermissionDenied => {
+        (Err(e), Some(before))
+            if e.kind() == io::ErrorKind::PermissionDenied
+                && untouched(path).as_ref() == Some(before) =>
+        {
             return Ok(digest(&[b"unreadable", before.as_bytes()]));
         }
         (bytes, _) => bytes?,
@@ -386,24 +389,32 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_may_not_be_read_is_known_by_what_the_system_says_of_it() {
-        use std::fs::{remove_file, set_permissions, write, Permissions};
+        use std::fs::{metadata, read, remove_file, set_permissions, write, File, Permissions};
         use std::os::unix::fs::PermissionsExt;
         let file = std::env::temp_dir().join(format!("cat-unreadable-{}", std::process::id()));
-        let place = |text: &str| {
-            let _ = remove_file(&file);
-            write(&file, text).unwrap();
-            set_permissions(&file, Permissions::from_mode(0o111)).unwrap();
-        };
-        place("one");
+        let allow = |mode| set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        let settle = || std::thread::sleep(std::time::Duration::from_secs(5));
+        write(&file, "one").unwrap();
+        let written = metadata(&file).unwrap().modified().unwrap();
+        allow(0o111);
+        if read(&file).is_ok() {
+            // Nothing is unreadable to root.
+            return remove_file(&file).unwrap();
+        }
         assert!(
             super::remembered(&file).is_err(),
             "changed too recently to tell"
         );
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        settle();
         let first = super::remembered(&file).unwrap();
         assert_eq!(super::remembered(&file).unwrap(), first);
-        place("two");
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        // As long as before, in the same file, and with its old time put back.
+        allow(0o644);
+        write(&file, "two").unwrap();
+        let edited = File::options().write(true).open(&file).unwrap();
+        edited.set_modified(written).unwrap();
+        allow(0o111);
+        settle();
         assert_ne!(super::remembered(&file).unwrap(), first);
         remove_file(&file).unwrap();
     }
