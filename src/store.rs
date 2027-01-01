@@ -1,6 +1,6 @@
 //! Results on disk, one folder per repository.
 
-use crate::fingerprint::digest;
+use crate::fingerprint::{digest, Parts};
 use crate::record::{Event, Record, Validity, SCHEMA};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -28,8 +28,11 @@ impl Store {
             }
         };
         let root = base.join(&digest(&[scope.as_bytes()])[..16]);
+        fs::create_dir_all(&base)?;
+        create_private(&root)?;
         fs::create_dir_all(root.join("results"))?;
         fs::create_dir_all(root.join("locks"))?;
+        crate::fingerprint::remember_programs_in(root.join("programs"));
         Ok(Self { root })
     }
 
@@ -93,8 +96,8 @@ impl Store {
     /// other checks' results need not be read.
     fn saved(&self, check: &str) -> Vec<String> {
         let mut keys: Vec<String> = Vec::new();
-        for event in self.events() {
-            if event.check == check && event.decision == "ran" && event.status == "pass" {
+        for event in self.runs() {
+            if event.check == check && event.status == "pass" {
                 keys.retain(|key| *key != event.key);
                 keys.push(event.key);
             }
@@ -182,16 +185,60 @@ impl Store {
     }
 
     pub fn events(&self) -> Vec<Event> {
+        self.events_if(|_| true)
+    }
+
+    /// What was really run, which is all a decision rests on. Most of a long log
+    /// is reuses, and reading each of those costs more than many a check.
+    pub fn runs(&self) -> Vec<Event> {
+        // A quote inside a name is escaped, so no name can look like this.
+        self.events_if(|line| !line.contains("\"decision\":\"reused\""))
+    }
+
+    fn events_if(&self, wanted: impl Fn(&str) -> bool) -> Vec<Event> {
         let text = fs::read_to_string(self.root.join("events.jsonl")).unwrap_or_default();
         text.lines()
+            .filter(|line| wanted(line))
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect()
     }
 
-    /// The newest record of a check, whatever its inputs were.
-    pub fn latest(&self, check: &str) -> Option<Record> {
-        self.saved(check).iter().rev().find_map(|key| self.get(key))
+    /// The earlier pass with the fewest differences, and their names. The newest
+    /// can be another branch's, which says little about this one. Of equals, the
+    /// newest.
+    pub fn closest(
+        &self,
+        check: &str,
+        program: &Parts,
+        inputs: &Parts,
+    ) -> Option<(Record, Vec<String>)> {
+        let mut best: Option<(Record, Vec<String>)> = None;
+        for record in self.saved(check).iter().rev().filter_map(|k| self.get(k)) {
+            let names = record.differences(program, inputs);
+            let count = names.len();
+            if best.as_ref().is_none_or(|(_, least)| count < least.len()) {
+                best = Some((record, names));
+            }
+            // None can be closer, and the usual edit is one file.
+            if count <= 1 {
+                break;
+            }
+        }
+        best
     }
+}
+
+/// Records name local paths and commands, and a planted one would be believed,
+/// so other accounts are kept out. A folder that exists keeps its permissions.
+fn create_private(folder: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(folder)
 }
 
 pub fn file_digest(path: &Path) -> io::Result<String> {

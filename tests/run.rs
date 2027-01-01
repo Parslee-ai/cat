@@ -1266,6 +1266,122 @@ tools = ["sh probe"]
     );
 }
 
+#[cfg(unix)]
+fn program(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_program_runs_again_though_its_version_is_the_same() {
+    let repo = Repo::new();
+    let version = "[ \"$1\" = --version ] && echo lint 1.0 && exit 0";
+    let path = |bin: &str| {
+        let rest = std::env::var("PATH").unwrap();
+        format!("{}:{rest}", repo.at(bin).display())
+    };
+    let lint = |bin: &str, command: &[&str]| {
+        repo.tool("a")
+            .env("PATH", path(bin))
+            .args(["run", "lint", "--in", "src"])
+            .args(command)
+            .output()
+            .unwrap()
+    };
+    // Named as a tool, and as the command itself.
+    for command in [
+        &["--tool", "lint --version", "--", "sh", "-c", "lint src"][..],
+        &["--", "lint", "src"],
+    ] {
+        program(&repo.at("one/lint"), &format!("{version}; exit 0"));
+        program(&repo.at("two/lint"), &format!("{version}; exit 0"));
+        assert!(lint("one", command).status.success());
+        let moved = lint("two", command);
+        assert!(said(&moved).contains("reused"), "{}", said(&moved));
+
+        program(&repo.at("two/lint"), &format!("{version}; exit 3"));
+        let replaced = lint("two", command);
+        assert_eq!(replaced.status.code(), Some(3), "{}", said(&replaced));
+        assert!(
+            said(&replaced).contains("program `lint` changed"),
+            "{}",
+            said(&replaced)
+        );
+    }
+}
+
+/// The same size, with its modification time put back, as an installer leaves it.
+#[cfg(unix)]
+#[test]
+fn a_remembered_program_is_read_again_once_it_is_touched() {
+    let repo = Repo::new();
+    let lint = repo.at("bin/lint");
+    let run = || {
+        repo.tool("a")
+            .args(["run", "lint", "--in", "src", "--"])
+            .arg(&lint)
+            .output()
+            .unwrap()
+    };
+    program(&lint, "exit 0");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let time = fs::metadata(&lint).unwrap().modified().unwrap();
+    assert!(run().status.success());
+    let scope = fs::read_dir(repo.at("store")).unwrap().next().unwrap();
+    let notes = scope.unwrap().path().join("programs");
+    assert_eq!(fs::read_dir(notes).unwrap().count(), 1);
+    assert!(said(&run()).contains("reused"));
+
+    program(&lint, "exit 3");
+    let file = fs::File::options().write(true).open(&lint).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    assert_eq!(run().status.code(), Some(3));
+}
+
+#[test]
+fn a_run_is_explained_by_the_closest_pass_and_counted_by_input() {
+    let repo = Repo::new();
+    let fill = |text: &str| {
+        for name in ["v", "w", "x", "y"] {
+            fs::write(repo.at("a/src").join(name), text).unwrap();
+        }
+    };
+    fill("mine");
+    repo.run("a", &[], "true");
+    fill("another branch");
+    repo.run("a", &[], "true");
+    fill("mine");
+    fs::write(repo.at("a/src/w"), "edited").unwrap();
+    let edited = repo.run("a", &[], "true");
+    assert!(
+        said(&edited).contains("running: src/w changed since"),
+        "{}",
+        said(&edited)
+    );
+
+    let stats = repo.tool("a").args(["stats", "--changed"]).output();
+    let stats = String::from_utf8(stats.unwrap().stdout).unwrap();
+    let lines: Vec<&str> = stats.lines().collect();
+    assert_eq!(lines[1], "check\tsrc/w\t2\t1", "{stats}");
+    assert!(lines.contains(&"check\tsrc/x\t1\t0"), "{stats}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_store_is_closed_to_other_accounts() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    repo.run("a", &[], "true");
+    for entry in fs::read_dir(repo.at("store")).unwrap() {
+        let mode = entry.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
 #[test]
 fn equal_size_preserved_mtime_cannot_hide_a_failure() {
     let repo = Repo::on_main();
@@ -1295,4 +1411,66 @@ fn equal_size_preserved_mtime_cannot_hide_a_failure() {
         result.1
     );
     assert_eq!(repo.runs(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_named_in_a_run_line_counts_unless_the_repository_holds_it() {
+    let repo = Repo::new();
+    let path = format!(
+        "{}:{}:{}",
+        repo.at("a/bin").display(),
+        repo.at("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let check = || {
+        let done = repo.tool("a").env("PATH", &path).arg("check").output();
+        let done = done.unwrap();
+        let text = String::from_utf8(done.stdout).unwrap();
+        (done.status.success(), text)
+    };
+    let declare = |run: &str| {
+        let text = format!("[check.lint]\nrun = \"{run}\"\nin = [\"src\"]\n");
+        fs::write(repo.at("a/cat.toml"), text).unwrap();
+    };
+    program(&repo.at("bin/lint"), "exit 0");
+    declare("lint src");
+    assert!(check().1.contains("ran"));
+    assert!(check().1.contains("reused"));
+    program(&repo.at("bin/lint"), "exit 1");
+    assert!(!check().0, "the replaced program was not run");
+
+    // Built by the check itself, and different each time.
+    program(&repo.at("a/bin/own"), "exit 0");
+    declare("echo \\\"# $$\\\" >> bin/own; own");
+    assert!(check().1.contains("ran"));
+    assert!(check().1.contains("reused"));
+}
+
+/// Installing a tool first is ordinary, and must not turn a pass into a failure.
+#[cfg(unix)]
+#[test]
+fn a_check_that_installs_its_program_passes_and_is_saved_once_it_is_there() {
+    let repo = Repo::new();
+    fs::create_dir_all(repo.at("bin")).unwrap();
+    program(&repo.at("made"), "exit 0");
+    let path = format!(
+        "{}:{}",
+        repo.at("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let run = || {
+        let script = "test -e ../bin/own || cp ../made ../bin/own; own";
+        let mut command = repo.tool("a");
+        command
+            .env("PATH", &path)
+            .args(["run", "own", "--in", "src"]);
+        command.args(["--", "sh", "-c", script]).output().unwrap()
+    };
+    let first = run();
+    assert!(first.status.success(), "{}", said(&first));
+    assert!(said(&first).contains("not saved"), "{}", said(&first));
+    assert!(run().status.success());
+    let third = run();
+    assert!(said(&third).contains("reused"), "{}", said(&third));
 }

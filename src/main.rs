@@ -27,12 +27,18 @@ mod store;
 
 use fingerprint::Parts;
 use record::{Event, Evidence, Identity, Provenance, Record, Validity, SCHEMA};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::Store;
+
+/// Starts the name of every dependency that is a program's own file.
+const PROGRAM: &str = "program `";
+
+/// Names kept in the log for each run. A branch can change thousands.
+const CHANGED_KEPT: usize = 20;
 
 const USAGE: &str = "\
 Remembers what a command established, for every checkout with the same inputs.
@@ -65,6 +71,8 @@ cat-tool hook          Claude Code's PreToolUse hook: puts `cat-tool slice --` i
                        front of a filtered `dotnet test` that lands nothing
 cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
+cat-tool stats --changed  Which inputs made checks run again, the most frequent
+                       first, and how often each was the only one
 cat-tool load [seconds]  Processor use by repository, across the whole machine
                        (5 seconds by default), as text or with --json
 
@@ -91,7 +99,7 @@ fn main() -> ExitCode {
         Some("check") => check::command(&args[1..]),
         Some("inputs") => sandbox::observe(&args[1..]),
         Some("why") => why(&args[1..]),
-        Some("stats") => stats(),
+        Some("stats") => stats(&args[1..]),
         Some("load") => load(&args[1..]),
         Some("slice") => slice::command(&args[1..]),
         Some("hook") => hook::command(),
@@ -192,6 +200,21 @@ fn asked(run: &Run) -> Vec<Asked> {
         words.iter().map(ask).collect()
     };
     let mut asked = of("tool", &run.tools, &[]);
+    // A tool's version can stay the same when its program is replaced.
+    let tools = run.tools.iter().filter_map(|t| t.split_whitespace().next());
+    let programs: BTreeSet<&str> = tools.chain([run.command[0].as_str()]).collect();
+    asked.extend(
+        programs
+            .iter()
+            .map(|name| ("program", name.to_string(), Vec::new())),
+    );
+    if let [shell, flag, script, ..] = &run.command[..] {
+        let shell = Path::new(shell).file_name().unwrap_or_default();
+        if (shell == "sh" || shell == "bash") && flag == "-c" {
+            let named = fingerprint::started_by(script);
+            asked.extend(named.into_iter().map(|name| ("started", name, Vec::new())));
+        }
+    }
     asked.extend(of("in", &run.inputs, skip));
     asked.extend(of("names", &run.names, skip));
     asked
@@ -204,6 +227,12 @@ fn answer(root: &Path, (kind, word, skip): &Asked) -> io::Result<Parts> {
             let (digest, version) = fingerprint::probe(root, word)?;
             parts.insert(format!("tool `{word}`"), digest);
             parts.insert("version".into(), version);
+        }
+        "program" | "started" => {
+            // Starting a missing one says what is wrong better than this can.
+            if let Some(digest) = fingerprint::program(root, word, *kind == "started")? {
+                parts.insert(format!("{PROGRAM}{word}`"), digest);
+            }
         }
         "names" => fingerprint::add_names(root, word, skip, &mut parts)?,
         _ => {
@@ -258,7 +287,7 @@ fn identify_in(run: &Run, root: &Path, memo: &Memo, folder: &str) -> io::Result<
             Some(Err(e)) => return Err(io::Error::other(e.clone())),
             None => answer(root, &ask)?,
         };
-        if ask.0 == "tool" {
+        if ["tool", "program", "started"].contains(&ask.0) {
             toolchain.extend(parts.remove("version"));
             program.append(&mut parts);
         } else {
@@ -325,7 +354,7 @@ fn exit(code: i32) -> ExitCode {
 
 /// Two reads can succeed together even when no real version passed.
 /// Decide before comparing a shadow, assigning blame or recording a pass.
-fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
+fn observe(run: &Run, root: &Path, before: &Identified, event: &mut Event) -> Ran {
     let mut ran = spawn(run);
     event.ran_ms = ran.ms;
     event.status = ran.status.into();
@@ -333,7 +362,16 @@ fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
         return ran;
     }
     event.reason = match identify(run, root) {
-        Ok(current) if current.key == event.key => return ran,
+        Ok(current) if current.key == before.key => return ran,
+        Ok(current) if only_programs_differ(before, &current) => {
+            // Such as one that installs its tools first. The answer stands for
+            // whoever asked, but which program gave it is not known.
+            event.reason = "a program it uses was installed or replaced while it ran".into();
+            event.key.clear();
+            event.unknown = true;
+            say!("cat-tool: {} not saved: {}", run.check, event.reason);
+            return ran;
+        }
         Ok(_) => "an input changed while it ran".into(),
         Err(e) => format!("inputs could not be checked again: {e}"),
     };
@@ -349,6 +387,17 @@ fn observe(run: &Run, root: &Path, event: &mut Event) -> Ran {
         ran.code = 2;
     }
     ran
+}
+
+fn only_programs_differ(before: &Identified, after: &Identified) -> bool {
+    let rest = |found: &Identified| -> Parts {
+        let parts = found.program.iter();
+        parts
+            .filter(|(name, _)| !name.starts_with(PROGRAM))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    };
+    before.inputs == after.inputs && rest(before) == rest(after)
 }
 
 /// A run whose result could not be identified or stored still runs.
@@ -410,10 +459,10 @@ fn execute(run: &Run) -> ExitCode {
                 // Run on the new inputs, but never reuse or publish under
                 // the lock for the old ones.
                 drop(lock);
-                event.key = current.key;
+                event.key.clone_from(&current.key);
                 event.reason = "inputs changed before execution, running without saving".into();
                 say!("cat-tool: {} {}", run.check, event.reason);
-                let ran = observe(run, &root, &mut event);
+                let ran = observe(run, &root, &current, &mut event);
                 event.key.clear();
                 log(&store, &event);
                 return exit(ran.code);
@@ -421,7 +470,7 @@ fn execute(run: &Run) -> ExitCode {
             Err(e) => return run_unsaved(run, &e),
         }
     }
-    let events = store.events();
+    let events = store.runs();
     let failed_before = events
         .iter()
         .any(|event| event.key == key && event.status == "fail");
@@ -445,10 +494,19 @@ fn execute(run: &Run) -> ExitCode {
             Err(e) => format!("the stored result cannot be used: {e}"),
         },
         None if failed_before => "these inputs failed before".into(),
-        None => changed(&store, &run.check, &found.program, &found.inputs),
+        None => match store.closest(&run.check, &found.program, &found.inputs) {
+            None => "no earlier pass is on record".into(),
+            Some((closest, names)) => {
+                let reason = changed(&closest, &names);
+                event.changed_count = names.len();
+                event.changed = names;
+                event.changed.truncate(CHANGED_KEPT);
+                reason
+            }
+        },
     };
     say!("cat-tool: {} running: {}", run.check, event.reason);
-    let ran = observe(run, &root, &mut event);
+    let ran = observe(run, &root, &found, &mut event);
     if event.unknown {
         log(&store, &event);
         return exit(ran.code);
@@ -510,6 +568,8 @@ fn blank(run: &Run, worktree: String) -> Event {
         shadow: run.shadow,
         agreed: None,
         unknown: false,
+        changed: Vec::new(),
+        changed_count: 0,
     }
 }
 
@@ -643,38 +703,19 @@ fn save(
     store.put(&found.key, root, &record)
 }
 
-/// Names what differs from the newest result of this check.
-fn changed(store: &Store, check: &str, program: &Parts, inputs: &Parts) -> String {
-    let Some(last) = store.latest(check) else {
-        return "no earlier pass is on record".into();
-    };
-    let current = |name: &str| program.get(name).or_else(|| inputs.get(name));
-    let mut names: Vec<&str> = last
-        .parts
-        .iter()
-        .filter(|(name, value)| current(name) != Some(*value))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    let added = program.keys().chain(inputs.keys());
-    names.extend(
-        added
-            .filter(|name| !last.parts.contains_key(*name))
-            .map(String::as_str),
-    );
+/// Names what differs from the closest earlier pass of this check.
+fn changed(closest: &Record, names: &[String]) -> String {
     if names.is_empty() {
         return "the earlier pass is no longer stored".into();
     }
-    let more = names.len().saturating_sub(3);
-    names.truncate(3);
-    let more = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
+    let more = match names.len().saturating_sub(3) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
     };
     format!(
         "{}{more} changed since {}",
-        names.join(", "),
-        describe(&last)
+        names[..names.len().min(3)].join(", "),
+        describe(closest)
     )
 }
 
@@ -735,9 +776,18 @@ fn result(last: &Event, record: Option<&Record>) -> serde_json::Value {
     value
 }
 
-fn stats() -> Result<ExitCode, String> {
+fn stats(args: &[String]) -> Result<ExitCode, String> {
+    let by_input = match args {
+        [] => false,
+        [only] if only == "--changed" => true,
+        _ => return Err(format!("stats takes only --changed\n\n{USAGE}")),
+    };
     let store = open_store().map_err(|e| e.to_string())?;
     let events = store.events();
+    if by_input {
+        changed_inputs(&events);
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut checks: Vec<&str> = events.iter().map(|event| event.check.as_str()).collect();
     checks.sort_unstable();
     checks.dedup();
@@ -769,6 +819,24 @@ fn stats() -> Result<ExitCode, String> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// An input that often changes alone is the one to narrow or split.
+fn changed_inputs(events: &[Event]) {
+    let mut counts: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
+    for event in events {
+        for name in &event.changed {
+            let (runs, alone) = counts.entry((&event.check, name)).or_default();
+            *runs += 1;
+            *alone += usize::from(event.changed_count == 1);
+        }
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    out!("check\tchanged\truns\tonly change");
+    for ((check, name), (runs, alone)) in counts {
+        out!("{check}\t{name}\t{runs}\t{alone}");
+    }
 }
 
 fn load(args: &[String]) -> Result<ExitCode, String> {

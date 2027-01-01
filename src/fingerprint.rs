@@ -1,11 +1,13 @@
 //! What a result depends on, reduced to digests.
 
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub fn digest(parts: &[&[u8]]) -> String {
     let mut hash = Sha256::new();
@@ -218,6 +220,150 @@ fn executable(_: &fs::Metadata) -> bool {
     false
 }
 
+/// The contents of the program a command starts. Its version can stay the same
+/// when it is rebuilt or replaced. Where it is installed does not matter.
+/// `None` when there is no such program, or when `outside` is asked for and it is
+/// in this repository: what a script builds and starts is not a tool it was given.
+pub fn program(root: &Path, name: &str, outside: bool) -> io::Result<Option<String>> {
+    let Some(path) = find_program(root, name, std::env::var_os("PATH")) else {
+        return Ok(None);
+    };
+    if outside && in_repository(root, &path) {
+        return Ok(None);
+    }
+    remembered(&path)
+        .map(Some)
+        .map_err(|e| io::Error::new(e.kind(), format!("program {name}: {e}")))
+}
+
+fn in_repository(root: &Path, program: &Path) -> bool {
+    let top = root.ancestors().find(|folder| folder.join(".git").exists());
+    let folder = program.parent().and_then(|f| fs::canonicalize(f).ok());
+    match (top.and_then(|top| fs::canonicalize(top).ok()), folder) {
+        (Some(top), Some(folder)) => folder.starts_with(top),
+        _ => false,
+    }
+}
+
+/// The programs a shell script plainly starts: the first word of each command.
+/// It is no parser. A word taken by mistake is rarely a program, and one that is
+/// can only cause a run too many. One it misses is as undeclared as before.
+pub fn started_by(script: &str) -> BTreeSet<String> {
+    const BEFORE: [&str; 13] = [
+        "if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "exec", "env",
+        "command",
+    ];
+    let assigns = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let plain = |word: &str| {
+        word.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./+".contains(c))
+    };
+    script
+        .split(['\n', ';', '&', '|', '(', ')', '`'])
+        .filter_map(|command| {
+            command
+                .split_whitespace()
+                .find(|word| !BEFORE.contains(word) && !assigns(word))
+        })
+        .filter(|word| plain(word))
+        .map(String::from)
+        .collect()
+}
+
+static PROGRAMS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where digests of programs are kept between runs.
+pub fn remember_programs_in(folder: PathBuf) {
+    let _ = PROGRAMS.set(folder);
+}
+
+/// A runtime can be over 100 MB, and is read for every check that names it. Its
+/// digest is kept for as long as the system says the file was not touched.
+fn remembered(path: &Path) -> io::Result<String> {
+    let before = untouched(path);
+    let note = PROGRAMS
+        .get()
+        .map(|folder| folder.join(digest(&[path.as_os_str().as_encoded_bytes()])));
+    if let (Some(before), Some(note)) = (&before, &note) {
+        let text = fs::read_to_string(note).unwrap_or_default();
+        if let Some((state, found)) = text.split_once('\n') {
+            if state == before && found.len() == 64 {
+                return Ok(found.into());
+            }
+        }
+    }
+    let found = digest(&[&fs::read(path)?]);
+    if let (Some(before), Some(note)) = (before, note) {
+        if untouched(path).as_ref() == Some(&before) {
+            // Only saves time, so a note that cannot be written is no error.
+            let new = note.with_extension(std::process::id().to_string());
+            let _ = note.parent().map(fs::create_dir_all);
+            let _ = fs::write(&new, format!("{before}\n{found}"));
+            let _ = fs::rename(&new, &note);
+        }
+    }
+    Ok(found)
+}
+
+/// What the system says about a file's identity and last change. A command can
+/// set the modification time back, but not the change time. `None` for a file
+/// changed so recently that a second edit could carry the same time.
+#[cfg(unix)]
+fn untouched(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    const SETTLED_S: i64 = 3;
+    let meta = fs::metadata(path).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let now = i64::try_from(now.as_secs()).ok()?;
+    (meta.ctime() + SETTLED_S < now).then(|| {
+        format!(
+            "{} {} {} {}.{} {}.{}",
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn untouched(_: &Path) -> Option<String> {
+    None
+}
+
+/// As the system looks it up: a name with a folder is used as it is, any other
+/// is the first one in `PATH` that can be started.
+fn find_program(root: &Path, name: &str, path: Option<OsString>) -> Option<PathBuf> {
+    let starts = |file: &PathBuf| {
+        fs::metadata(file)
+            .is_ok_and(|meta| meta.is_file() && (cfg!(not(unix)) || executable(&meta)))
+    };
+    let folders = if Path::new(name).components().count() > 1 || name.contains('/') {
+        vec![PathBuf::new()]
+    } else {
+        std::env::split_paths(&path?).collect()
+    };
+    folders
+        .iter()
+        .flat_map(|folder| {
+            let file = root.join(folder).join(name);
+            let suffixed = root
+                .join(folder)
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            [file, suffixed]
+        })
+        .find(starts)
+}
+
 /// Runs a command whose output names the tools in use, such as `rustc -vV`.
 /// Returns the digest of all it printed, and its first line for people.
 pub fn probe(root: &Path, line: &str) -> io::Result<(String, String)> {
@@ -237,7 +383,7 @@ pub fn probe(root: &Path, line: &str) -> io::Result<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{digest, name_matches};
+    use super::{digest, name_matches, started_by};
 
     #[test]
     fn existing_file_fingerprints_remain_reusable() {
@@ -245,6 +391,23 @@ mod tests {
             digest(&[b"file", &[0xa5; 4097]]),
             "4032926a376c158c78ef7f69698dce1c9a92787215d941c550aa7f7a1f17c3ef"
         );
+    }
+
+    #[test]
+    fn the_programs_a_script_starts_are_the_first_words_of_its_commands() {
+        for (script, expected) in [
+            ("python3 scripts/check.py", "python3"),
+            ("cd web && CI=1 node --test | tee log", "cd node tee"),
+            ("if ! lint src; then exit 1; fi", "exit fi lint"),
+            (
+                "v=$(git rev-parse HEAD)\nenv A=b /opt/x/run",
+                "/opt/x/run git",
+            ),
+            ("\"$TOOL\" src", ""),
+        ] {
+            let found: Vec<String> = started_by(script).into_iter().collect();
+            assert_eq!(found.join(" "), expected, "{script}");
+        }
     }
 
     #[test]

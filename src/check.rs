@@ -133,7 +133,7 @@ fn run_all(root: &Path, checks: &BTreeMap<String, Check>, shadow: bool, jobs: us
     // The slowest first, so a long one is not left to run alone at the end.
     let store = open_store().ok();
     let position = store.as_ref().and_then(|s| s.log_position().ok());
-    let past = store.as_ref().map(Store::events).unwrap_or_default();
+    let past = store.as_ref().map(Store::runs).unwrap_or_default();
     let failed: HashSet<&str> = past
         .iter()
         .filter(|event| event.status == "fail")
