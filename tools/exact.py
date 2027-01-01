@@ -34,7 +34,7 @@ def rust_rows(output, code):
     return [(name, status == "ok") for name, status in rows]
 
 
-def case_inventory(path, artifact, names):
+def case_inventory(path, artifact, names, *, subset=False):
     # Each reviewed row pins a method, VSTest ID and display name. A method
     # alone cannot tell us whether all of its data rows were discovered.
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -56,6 +56,11 @@ def case_inventory(path, artifact, names):
         if key in cases or not (label == method or label.startswith(method + "(")):
             raise ValueError("ambiguous case identity")
         cases[key] = (method, label)
+    if subset:
+        # Validate the entire inventory before filtering. A duplicate ID
+        # across methods must invalidate even a single-method request.
+        selected = set(names)
+        cases = {key: row for key, row in cases.items() if row[0] in selected}
     if {method for method, _ in cases.values()} != set(names):
         raise ValueError("inventory does not cover the selected methods")
     digest = hashlib.sha256()

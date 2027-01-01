@@ -8,7 +8,14 @@ from types import SimpleNamespace
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from admit import Admission, available, fingerprint, serve, verify  # noqa: E402
+from admit import (
+    Admission,
+    available,
+    bundle_key,
+    fingerprint,
+    serve,
+    verify,
+)  # noqa: E402
 
 
 class AdmissionTests(unittest.TestCase):
@@ -32,7 +39,7 @@ class AdmissionTests(unittest.TestCase):
         lines = io.StringIO("".join(json.dumps(e) + "\n" for e in events))
         output = io.StringIO()
         args = SimpleNamespace(
-            root=None, limit=4, independent=False, meter=False, jobs=2
+            cases=None, root=None, limit=4, independent=False, meter=False, jobs=2
         )
         with (
             patch("admit.threading") as reader,
@@ -208,7 +215,7 @@ class AdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             args = SimpleNamespace(
-                root=root, artifact="app", language="rust", timeout=10
+                cases=None, root=root, artifact="app", language="rust", timeout=10
             )
             file = root / "dependency"
             file.write_text("before")
@@ -223,13 +230,79 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fingerprint(root)
 
+    def test_reviewed_methods_share_all_rows_or_none(self):
+        import json
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            artifact = root / "suite.dll"
+            artifact.write_bytes(b"fixture")
+            args = SimpleNamespace(
+                cases=Path("cases.json"),
+                root=root,
+                artifact=Path("suite.dll"),
+                language="csharp",
+                timeout=10,
+            )
+            data = dict(
+                sha256=hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                cases=[
+                    ["S.M", "a", "S.M(1)"],
+                    ["S.M", "b", "S.M(2)"],
+                    ["S.N", "c", "S.N"],
+                ],
+            )
+            path = root / args.cases
+            path.write_text(json.dumps(data))
+            other = root / "other.json"
+            other.write_bytes(path.read_bytes())
+            key = bundle_key(args)
+            self.assertNotEqual(key, fingerprint(root))
+            args.cases = Path("other.json")
+            self.assertNotEqual(key, bundle_key(args))
+            args.cases = Path("cases.json")
+            with patch("admit.exact.execute") as run:
+                self.assertEqual(verify(args, key, ["S.Unknown"]), "inconclusive")
+                run.assert_not_called()
+                for answers, verdict in [
+                    ([("S.M", True)] * 2, "observed-pass"),
+                    ([("S.M", True), ("S.M", False)], "nonzero"),
+                    ([("S.M", True)], "inconclusive"),
+                    ([("S.M", True), ("S.N", True)], "inconclusive"),
+                    ([], "inconclusive"),
+                ]:
+                    run.return_value = answers
+                    self.assertEqual(verify(args, key, ["S.M"]), verdict)
+                    self.assertEqual(
+                        run.call_args.args[-1],
+                        {"a": ("S.M", "S.M(1)"), "b": ("S.M", "S.M(2)")},
+                    )
+
+                def change(*_):
+                    data["cases"][-1][1] = "a"
+                    path.write_text(json.dumps(data))
+                    return [("S.M", True)] * 2
+
+                run.side_effect = change
+                self.assertEqual(verify(args, key, ["S.M"]), "stale")
+                run.reset_mock()
+                self.assertEqual(
+                    verify(args, bundle_key(args), ["S.M"]), "inconclusive"
+                )
+                run.assert_not_called()
+
     def test_conflicting_test_identity_cannot_pass_for_either_consumer(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()
             artifact = root / "suite.dll"
             artifact.write_bytes(b"suite")
             args = SimpleNamespace(
-                root=root, artifact=artifact.name, language="csharp", timeout=10
+                cases=None,
+                root=root,
+                artifact=artifact.name,
+                language="csharp",
+                timeout=10,
             )
 
             def runner(cmd, **kwargs):
@@ -259,7 +332,7 @@ class AdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             args = SimpleNamespace(
-                root=root, artifact="app", language="rust", timeout=10
+                cases=None, root=root, artifact="app", language="rust", timeout=10
             )
             for error, expected in [
                 (ValueError(), "inconclusive"),
