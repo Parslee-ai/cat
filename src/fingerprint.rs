@@ -260,7 +260,15 @@ pub fn remembered(path: &Path) -> io::Result<String> {
             }
         }
     }
-    let found = digest(&[&fs::read(path)?]);
+    let bytes = match (fs::read(path), &before) {
+        // `sudo` may be started but not read. What the system says of it changes
+        // whenever the file does, and is enough to tell.
+        (Err(e), Some(before)) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok(digest(&[b"unreadable", before.as_bytes()]));
+        }
+        (bytes, _) => bytes?,
+    };
+    let found = digest(&[&bytes]);
     if let (Some(before), Some(note)) = (before, note) {
         if untouched(path).as_ref() == Some(&before) {
             // Only saves time, so a note that cannot be written is no error.
@@ -372,5 +380,31 @@ mod tests {
         ] {
             assert_eq!(name_matches(pattern, name), expected, "{pattern} {name}");
         }
+    }
+
+    /// As `sudo` is on macOS: a check whose script starts it would never be reused.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_may_not_be_read_is_known_by_what_the_system_says_of_it() {
+        use std::fs::{remove_file, set_permissions, write, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::env::temp_dir().join(format!("cat-unreadable-{}", std::process::id()));
+        let place = |text: &str| {
+            let _ = remove_file(&file);
+            write(&file, text).unwrap();
+            set_permissions(&file, Permissions::from_mode(0o111)).unwrap();
+        };
+        place("one");
+        assert!(
+            super::remembered(&file).is_err(),
+            "changed too recently to tell"
+        );
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let first = super::remembered(&file).unwrap();
+        assert_eq!(super::remembered(&file).unwrap(), first);
+        place("two");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert_ne!(super::remembered(&file).unwrap(), first);
+        remove_file(&file).unwrap();
     }
 }
