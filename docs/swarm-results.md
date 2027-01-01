@@ -788,3 +788,37 @@ A launcher returning success without a completed build cannot earn a
 pass. These checks run on Linux and macOS. The experiment deliberately
 creates supersession. It cannot estimate its prevalence or predict live
 throughput. Keep fixed gates and independent integration checks.
+
+### A queued job outlives its submitter
+
+A waiting launcher can survive the worker that needed the result. A
+second worker then waits behind a build whose result nobody can receive.
+The local queue callback now checks an owner lock at dispatch and again
+after branch and PR checks. If the submitting worker has exited, the
+callback stops before compilation. This leaves running builds alone.
+
+A controlled replay used a real one-slot launcher in an isolated queue
+on a shared Mac. A blocker held capacity until two tickets were waiting
+and the first CAT worker had exited. Both tickets remained queued. The
+surviving worker requested a passing selection in the first comparison
+and a known failure in the second. Each comparison used fresh output
+directories and warm dependencies. The original worker at `8637f29`
+ran first for the pass, second for the failure.
+
+| Two comparisons per language | Abandoned builds | Wait for surviving callback | Through surviving reply |
+| --- | ---: | ---: | ---: |
+| Focused Rust module | 2 → 0 | 21.61 → 1.00 s | 37.91 → 22.09 s |
+| C# analyzer project | 2 → 0 | 13.41 → 0.82 s | 29.11 → 13.13 s |
+
+Times sum the two intervals starting when the blocker released capacity.
+The surviving builds all ran. The failing selections reported the same
+nine Rust test names and one C# name before and after. The callback
+supervisors recorded 48% less child CPU in Rust and 51% less in C#.
+That excludes the launcher and subsequent tests. The stable result is
+the compiler start count. These forced exits cannot estimate how often
+workers disappear or how much time agents spend blocked in production.
+
+The queue tests above simulate a surviving launcher at two points,
+before dispatch and during a PR lookup. They also require an expired
+preview's rejection to survive a failed build for a fixed reviewer.
+Exit 2 still means incomplete evidence.
