@@ -223,6 +223,18 @@ missed.
 
 [Everything measured, including what failed](docs/proof.md).
 
+## Landing a change
+
+Don't use GitHub's merge or squash button, or `gh pr merge`. They can write the account's
+private email address into public history. Rebase the branch and let its checks pass,
+then check that every author is a `noreply` address and push the branch itself:
+
+```sh
+git fetch && git rebase origin/main
+git log origin/main..HEAD --format=%ae
+git push origin HEAD:main
+```
+
 ## License
 
 [Apache-2.0](LICENSE)
