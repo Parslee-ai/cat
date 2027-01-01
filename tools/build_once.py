@@ -81,7 +81,7 @@ def requests(data, follow=None, open_pr=None):
 
 
 def pr_admission(pr, head):
-    """One live read at dispatch, only for callers following an open PR."""
+    """Read the current state for callers following one open PR."""
     repo, number = pr.rsplit("/", 1)
     try:
         row = json.loads(
@@ -372,6 +372,14 @@ def run(args, command, items):
     if not ready:
         return
     if queue:
+        # A fixed reviewer still needs the slot. Only spend an extra read
+        # when it could eliminate the whole ticket. Dispatch remains final.
+        if getattr(args, "screen_pr", False) and all("pr_head" in r for r in ready):
+            result = pr_admission(args.open_pr, ready[0]["pr_head"])
+            if result and result["status"] == "stale":
+                for item in ready:
+                    yield dict(**item, **result)
+                return
         rejected = yield from queued_build(args, command, ready)
         dropped = {row["id"] for row in rejected}
         ready = [item for item in ready if item["id"] not in dropped]
@@ -417,6 +425,11 @@ def main(argv):
         "--open-pr",
         help="check OWNER/REPO/NUMBER on GitHub at dispatch for pr_head callers",
     )
+    parser.add_argument(
+        "--screen-pr",
+        action="store_true",
+        help="skip queue entry if every remaining request has already expired on GitHub",
+    )
     parser.add_argument("--queue", help="trusted local launcher prefix as a JSON array")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument(
@@ -426,6 +439,8 @@ def main(argv):
         parser.error("append -- and a trusted build command")
     split = argv.index("--")
     args = parser.parse_args(argv[:split])
+    if args.screen_pr and not (args.queue and args.open_pr):
+        parser.error("--screen-pr requires --queue and --open-pr")
     if (
         args.artifact.is_absolute()
         or ".." in args.artifact.parts
