@@ -212,14 +212,20 @@ the base once. CAT uses pairwise Git checks when the walk exceeds 4,096
 commits or cannot establish a single fork point for a head. A landed head
 or ambiguous merge base still stops ranking. See the [full CLI benchmark](../bench/swarm/README.md#end-to-end-ranking-cli).
 
-The index remembers
-the changed paths for each language and commit pair, then reuses identifiers
+For an empty index, CAT collects the requested changes in one
+`git diff-tree --stdin` call. It checks the head order, file records, patches
+and diff attributes before writing the batch in one transaction. The batch
+holds the combined diff in memory. Use `--no-index` for unusually large
+inputs if memory is limited.
+
+The index remembers changed paths for each language and commit pair, then reuses identifiers
 for identical before/after file modes and blob IDs, even on a revised branch.
 Scores and screening decisions are always computed for the current group.
 
 Use `--no-index` to read all diffs directly without touching the index. CAT
 also falls back to direct diffs if the store is unavailable, a diff driver or
-custom diff configuration is present, or a file change cannot be indexed.
+custom diff configuration is present, the requested directory is below the
+repository root, or a file change cannot be indexed.
 The SQLite files contain paths and identifiers. Keep the store private.
 They live under `$CAT_STORE/rank-v1` (default `~/.cache/cat-tool/rank-v1`),
 partitioned by the resolved common Git directory. Use an absolute store path
