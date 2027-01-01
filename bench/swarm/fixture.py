@@ -77,6 +77,10 @@ def fixture(root, language, three=False, masking=False):
         if three or masking
         else (FILES[language], EDITS[language])
     )
+    branches(root, files, edits)
+
+
+def branches(root, files, edits):
     git(root, "init", "-q")
     for name, value in files.items():
         (root / name).write_text(value)

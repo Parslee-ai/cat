@@ -1,5 +1,7 @@
 # Replay interacting changes
 
+[Measured Rust and C# swarm savings and how to reproduce them](../../docs/swarm-results.md)
+
 This experimental runner asks whether independently passing commits fail
 together. It shares checks of identical commits within one invocation before
 they enter a bounded worker pool. No results persist between invocations.

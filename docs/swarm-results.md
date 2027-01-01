@@ -1,0 +1,79 @@
+# What work can a swarm safely skip?
+
+Three authors each reserve two units of a five-unit budget. Every change
+passes in isolation. Every pair passes too. Only compiling all three together
+exposes the failure. One author reduces their reservation to one unit.
+The other two have changed nothing.
+
+[CAT's replay runner](../bench/swarm/README.md) can reuse the unchanged
+base and two individual passes within that session. It must still compile
+the revised change alone and the exact tree containing all three changes.
+
+| Compiler calls per collision and repair | Fresh checks | Reuse |
+| --- | ---: | ---: |
+| Base, three single changes, failing group twice, three pairs | 9 | 9 |
+| After the repair | 5 | 2 |
+| Total | 14 | 11 |
+
+This removes 60% of the repair checks and 21% of all checks in this scenario.
+If the base or other changes move, those savings may disappear.
+
+## Reproduce the result
+
+Use a Unix host with recent Git, Python 3, rustc and the .NET 10 SDK.
+From the repository root run
+
+```sh
+cd bench/swarm
+python3 repair.py --pairs 4 > /tmp/swarm-repair.jsonl
+```
+
+Each line contains both runs on the same commits, in alternating order.
+Each entry in `compiler_calls` records the three reservations read from
+the source and the oracle exit code. The benchmark checks this list against
+the expected combinations, including the second failure. It separately
+checks the scheduler's decisions, the original and repaired Git trees and
+the expected diagnostics (Rust E0080 and C# CS0020).
+
+[Linux and macOS CI](https://github.com/Parslee-ai/cat/actions/workflows/test.yml)
+run one pair per language and publish the JSON lines as `swarm-repair-*`
+artifacts for 30 days. Missing checks, duplicate compiles and incorrect
+verdicts fail CI. Elapsed time varies with host load, so it has no pass threshold.
+
+## Local measurements
+
+Four matched pairs per language on one busy Apple Silicon Mac with Python
+3.14.7, Git 2.54.0, rustc 1.97.0 and .NET SDK 10.0.302. Times are sums
+across all four pairs. [Per-pair observations](swarm-repair.csv) include
+both execution orders.
+
+| Language | Elapsed fresh → reuse | Less elapsed | Child CPU fresh → reuse | Less child CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 17.44 → 15.46 s | 11.4% | 15.11 → 12.65 s | 16.3% |
+| C# | 36.59 → 29.43 s | 19.6% | 35.36 → 28.36 s | 19.8% |
+
+Time covers both rounds, including Git worktrees and verification, excluding
+fixture creation. The repair is scripted. These trials measure the cost of
+checking the group's work. They exclude the time authors spend finding and
+fixing the problem.
+
+## Which savings transfer?
+
+| Situation | Observed effect | Limit |
+| --- | --- | --- |
+| [Three pairwise comparisons](../bench/swarm/compare.py) repeat the same controls | Sharing reduced compiler calls from 13 to 8. Across six pairs per language elapsed time fell 40.5% in Rust and 32.1% in C#. | Run `python3 compare.py` in the same directory. An existing shared baseline may already capture this gain. |
+| [Two checkouts](https://github.com/Parslee-ai/cat/pull/43) request the same test and one has independent work ready | With [named test validation](https://github.com/Parslee-ai/cat/pull/46) on both sides, starting independent work first cut elapsed time 33.7% in Rust and 35.5% in C# across six pairs each. | Both modes ran two tests once each. The gain came from less waiting. |
+| [Two compatible requests](https://github.com/Parslee-ai/cat/pull/55) already ask for ABC and BCD | In both languages joining at dispatch reduced test processes from three to one and avoided four bundle scans. | Streaming CAT already ran just four test bodies. Never delay requests to form a group. |
+
+The last two comparisons used private workloads. Only the public fixtures can be
+reproduced from this repository. The rows have different denominators and
+cannot be added together.
+
+## What would establish higher productivity?
+
+Use the [pilot criteria](swarm.md#goal) separately for Rust and C#. Compare
+against the best existing sharing at matched concurrency, machine and
+inference budgets. Record waiting time and duplicate CPU, missed interactions,
+incorrect reuse and total cost. Count independently accepted outcomes per
+hour that survive seven days of follow-up. A faster benchmark alone cannot
+establish that rate.

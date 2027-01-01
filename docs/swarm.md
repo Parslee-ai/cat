@@ -1,5 +1,7 @@
 # When every change passes and the combination fails
 
+[Measured Rust and C# swarm savings and how to reproduce them](swarm-results.md)
+
 **90-day pilot for Rust and C#.** The [pilot tools](../bench/swarm/README.md)
 now include shared admission, combined checks and seven-day follow-up.
 The [individual measurements](proof.md) cannot establish a swarm speedup.

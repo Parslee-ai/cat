@@ -6,6 +6,8 @@ When many people and agents change one codebase, they keep paying to establish
 the same facts. CAT gives a repository a memory of what has been established, so
 the next checkout, person or agent can start from it.
 
+[Measured Rust and C# swarm savings and how to reproduce them](docs/swarm-results.md)
+
 This is the first piece: run a command once for each set of inputs, and let every
 worktree of the repository use the result. The command is `cat-tool`, because
 `cat` already means something in every shell.
