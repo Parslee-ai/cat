@@ -230,13 +230,7 @@ def observe(args, digest, names):
 def check_group(args, digest, group):
     # A queued consumer can expire independently of its peers. No chosen
     # leader owns the observation or supplies another request's branch pins.
-    results = []
-    current = []
-    for item in group:
-        if result := obsolete(args, item):
-            results.append((item, result))
-        else:
-            current.append(item)
+    current, results = local_admission(args, group)
     if current:
         evidence = observe(args, digest, current[0]["tests"])
         if "share_group" in current[0]:
@@ -250,19 +244,37 @@ def require_empty(root):
         raise ValueError("use a fresh output directory")
 
 
-def partition(args, items, *, check_pr):
+def local_admission(args, items):
+    # Only share a live decision within this admission. Keep IDs, test
+    # selections and PR lifetimes out of the shared result.
+    decisions = {}
     ready, rejected = [], []
     for item in items:
-        if result := obsolete(args, item):
-            rejected.append(result)
-        else:
-            ready.append(item)
+        if "ref" in item:
+            pin = {k: item[k] for k in ("ref", "head", "base_ref", "tree") if k in item}
+            key = tuple(pin.items())
+            if key not in decisions:
+                decisions[key] = obsolete(args, pin)
+            if result := decisions[key]:
+                rejected.append((item, {**item, **result}))
+                continue
+        ready.append(item)
+    return ready, rejected
+
+
+def partition(args, items, *, check_pr):
+    ready, dropped = local_admission(args, items)
+    rejected = [row for _, row in dropped]
     head = next((item["pr_head"] for item in ready if "pr_head" in item), None)
-    if check_pr and head and (rejection := pr_admission(args.open_pr, head)):
-        rejected.extend(
-            dict(**item, **rejection) for item in ready if "pr_head" in item
-        )
-        ready = [item for item in ready if "pr_head" not in item]
+    if check_pr and head:
+        if rejection := pr_admission(args.open_pr, head):
+            rejected.extend(
+                dict(**item, **rejection) for item in ready if "pr_head" in item
+            )
+            ready = [item for item in ready if "pr_head" not in item]
+        # The network read can outlive any local pin, including a peer's.
+        ready, dropped = local_admission(args, ready)
+        rejected.extend(row for _, row in dropped)
     return ready, rejected
 
 

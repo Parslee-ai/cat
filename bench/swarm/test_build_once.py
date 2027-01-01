@@ -421,6 +421,69 @@ Path("out/old").touch()
         self.assertEqual(rows, [])
         self.assertFalse((self.root / "count").exists())
 
+    def test_base_moves_during_pr_lookup(self):
+        pin = self.integration()
+        self.github(sha=pin["head"])
+        with (self.root / "gh").open("a") as gh:
+            gh.write("git branch -f target changed\n")
+        rows = self.invoke(
+            ["isolated"],
+            2,
+            pins=[dict(pin, pr_head=pin["head"])],
+            pr="org/app/12",
+            queue=LAUNCH,
+        )
+        self.assertEqual(rows[0]["status"], "stale")
+        self.assertNotIn("bundle", rows[0])
+        self.assertFalse((self.root / "count").exists())
+
+    def test_closed_pr_and_moving_peer_keep_fixed_failure(self):
+        pin = self.integration()
+        self.github("closed", sha=pin["head"])
+        with (self.root / "gh").open("a") as gh:
+            gh.write("git branch -f target changed\n")
+        rows = self.invoke(
+            ["broken"] * 3,
+            2,
+            pins=[dict(pin, pr_head=pin["head"]), pin, {}],
+            pr="org/app/12",
+        )
+        self.assertEqual([r["status"] for r in rows], ["stale", "stale", "failed"])
+        self.assertEqual(rows[0]["state"], "closed")
+        self.assertIn("projected", rows[1])
+        self.assertNotIn("bundle", rows[1])
+        self.assertEqual(rows[2]["failed"], ["broken"])
+
+    def test_one_ref_pair_per_pin_per_admission(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+
+        sys.path.insert(0, str(TOOL.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import build_once
+
+        pin = self.integration()
+        args = SimpleNamespace(
+            follow=self.root, projections=build_once.Projections(self.root)
+        )
+        items = [dict(pin, id=str(i), tests=["isolated"]) for i in range(8)]
+        other = dict(items[0], id="other", base_ref="refs/heads/changed")
+        with patch.object(build_once, "tips", wraps=build_once.tips) as reads:
+            ready, rejected = build_once.partition(
+                args, items + [other], check_pr=False
+            )
+            self.assertEqual(ready, items)
+            self.assertEqual([r["id"] for r in rejected], ["other"])
+            self.assertEqual(reads.call_count, 4)
+            subprocess.run(
+                ["git", "branch", "-f", "target", "changed"], cwd=self.root, check=True
+            )
+            ready, rejected = build_once.partition(args, items, check_pr=False)
+            self.assertEqual(ready, [])
+            self.assertEqual([r["id"] for r in rejected], [i["id"] for i in items])
+            self.assertTrue(all(r["status"] == "stale" for r in rejected))
+            self.assertEqual(reads.call_count, 6)
+
     def test_share_merge_calculation_but_recheck_refs(self):
         from unittest.mock import patch
         from types import SimpleNamespace

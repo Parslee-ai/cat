@@ -830,7 +830,8 @@ The check is for dispatch only. It adds a network round trip, including
 for mixed batches, with a ten-second timeout. Use it for expensive builds.
 It cannot detect later movement in a nested queue or while tests run.
 Keep the frozen source, independent gates and final PR and merge-tree
-checks. Combine with `--follow` for local branch or merge pins. Never
+checks. With `--follow`, CAT rechecks the remaining callers' local
+branch and merge pins after the network read, even when the PR closed. Never
 infer permission to drop a historical check from its association with a PR.
 
 ### Recheck the merge when a build slot opens
@@ -857,7 +858,11 @@ author commit and expected tree in this request.
 Use the same `--follow` checkout and refresh both refs. CAT runs Git's
 default two-head merge in a temporary repository borrowing local objects.
 It shares each immutable base and author calculation within the batch.
-It rereads both refs at each check, including before delivering a pass.
+Callers with identical author ref, commit, base ref and expected tree
+share one pair of ref reads around that calculation at each admission.
+The worker reads again at queue dispatch, before each test group and
+separately for each pass it delivers. Different pins never share a ref
+decision. These reads cannot prevent movement after the last check.
 A base advance that leaves the tree identical keeps the request eligible.
 A different tree returns `stale` with the projected ID. A conflict returns
 `merge-conflict`. An unavailable calculation or movement during the
@@ -871,6 +876,19 @@ verify the actual build inputs and refresh both refs again at acceptance.
 This check cannot observe changes outside Git, prove the working directory
 matches the tree, or replace any independent gate. A caller without pins
 still requests the original build even when a peer has moved.
+
+To check the work saved, run the following from the repository root.
+
+```sh
+python3 -m unittest discover -s bench/swarm -p test_build_once.py
+```
+
+The admission test uses eight requests for one merge and one for a
+different base. It allows four Git ref reads in total, then moves the
+first base and requires all eight callers to see the change on the next
+admission. The queue test changes the base inside a simulated GitHub
+lookup and requires zero compiler launches. A separate mixed batch
+keeps a fixed reviewer's failing test visible.
 
 ## Find repeated C# work before a scoped sweep
 
