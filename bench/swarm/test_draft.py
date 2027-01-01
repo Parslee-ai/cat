@@ -78,6 +78,74 @@ class Draft(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rust_rows(output, code)
 
+    def test_reviewed_case_inventory(self):
+        import json
+        import hashlib
+        from exact import case_inventory
+
+        path = self.path / "cases.json"
+        digest = hashlib.sha256(self.file.read_bytes()).hexdigest()
+        a = ["S.M", "one", "S.M(x: 1)"]
+        b = ["S.M", "two", "S.M(x: 2)"]
+        for bad in [
+            [],
+            [a, a],
+            [a, b[:2]],
+            [a, ["S.M", "two", "Other"]],
+            [a, ["S.N", "two", "S.N"]],
+        ]:
+            path.write_text(json.dumps(dict(sha256=digest, cases=bad)))
+            with self.assertRaises(ValueError):
+                case_inventory(path, self.file, ["S.M"])
+        path.write_text(json.dumps(dict(sha256=digest, cases=[a, b])))
+        self.assertEqual(
+            case_inventory(path, self.file, ["S.M"]),
+            {"one": ("S.M", a[2]), "two": ("S.M", b[2])},
+        )
+        with self.assertRaises(ValueError):
+            case_inventory(path, self.file, ["S.M", "S.N"])
+        self.file.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            case_inventory(path, self.file, ["S.M"])
+
+    def test_case_results_match_ids_labels_methods_and_executions(self):
+        cases = {"a": ("S.M", "S.M(1)"), "b": ("S.M", "S.M(2)")}
+        xml = f"""<TestRun><TestDefinitions>
+<UnitTest id="a" name="S.M(1)"><Execution id="x"/><TestMethod className="S" name="M" codeBase="{self.file}"/></UnitTest>
+<UnitTest id="b" name="S.M(2)"><Execution id="y"/><TestMethod className="S" name="M" codeBase="{self.file}"/></UnitTest>
+</TestDefinitions><Results>
+<UnitTestResult testId="b" testName="S.M(2)" executionId="y" outcome="Passed"/>
+<UnitTestResult testId="a" testName="S.M(1)" executionId="x" outcome="Passed"/>
+</Results><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0"/></ResultSummary></TestRun>"""
+        path = self.path / "run.trx"
+        path.write_text(xml)
+        self.assertEqual(dotnet_rows(path, self.file, 0, cases), [("S.M", True)] * 2)
+        with self.assertRaises(ValueError):
+            dotnet_rows(path, self.file, 0)
+        with self.assertRaises(ValueError):
+            dotnet_rows(path, self.file, 0, {"a": cases["a"]})
+        for bad in [
+            xml.replace('testId="a"', 'testId="b"'),
+            xml.replace('executionId="y"', 'executionId="x"'),
+            xml.replace("S.M(2)", "S.M(3)"),
+            xml.replace('className="S"', 'className="T"'),
+            xml.replace('outcome="Passed"', 'outcome="NotExecuted"'),
+            xml.replace('failed="0"', 'failed="0" error="1"'),
+            xml.replace("</TestRun>", "<Results/></TestRun>"),
+            xml.replace(xml.splitlines()[4], ""),
+        ]:
+            path.write_text(bad)
+            with self.assertRaises(ValueError):
+                dotnet_rows(path, self.file, 0, cases)
+        path.write_text(
+            xml.replace("Passed", "Failed", 1)
+            .replace("Completed", "Failed")
+            .replace('passed="2" failed="0"', 'passed="1" failed="1"')
+        )
+        self.assertEqual(
+            dotnet_rows(path, self.file, 1, cases), [("S.M", False), ("S.M", True)]
+        )
+
     def test_trx(self):
         xml = f"""<TestRun><TestDefinitions><UnitTest id="one">
         <TestMethod codeBase="{self.file}" className="Sample" name="Peer"/>
