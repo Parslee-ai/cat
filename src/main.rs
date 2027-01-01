@@ -426,7 +426,7 @@ fn execute(run: &Run) -> ExitCode {
     };
     let mut event = blank(run, worktree());
     let known = handoff.as_deref().and_then(check::identity);
-    let found = match known.map_or_else(|| identify(run, &root), Ok) {
+    let mut found = match known.map_or_else(|| identify(run, &root), Ok) {
         Ok(identity) => identity,
         Err(e) => {
             say!(
@@ -442,35 +442,41 @@ fn execute(run: &Run) -> ExitCode {
             return exit(ran.code);
         }
     };
-    let key = found.key.clone();
-    let asked = Instant::now();
-    let lock = match store.lock(&key) {
-        Ok(lock) => lock,
-        Err(e) => return run_unsaved(run, &e),
-    };
-    event.waited_ms = asked.elapsed().as_millis() as u64;
-    event.key.clone_from(&key);
-    let stored = store.get(&key);
-    // A batch handoff or a wait on another worktree can leave us holding
-    // the lock for stale inputs. Never attribute the run to that key.
-    if handoff.is_some() || stored.is_some() {
-        match identify(run, &root) {
-            Ok(current) if current.key == key => {}
-            Ok(current) => {
-                // Run on the new inputs, but never reuse or publish under
-                // the lock for the old ones.
-                drop(lock);
-                event.key.clone_from(&current.key);
-                event.reason = "inputs changed before execution, running without saving".into();
-                say!("cat-tool: {} {}", run.check, event.reason);
-                let ran = observe(run, &root, &current, &mut event);
-                event.key.clear();
-                log(&store, &event);
-                return exit(ran.code);
-            }
+    // A batch can be working from a snapshot taken several checks ago.
+    // Follow one edit, releasing the old lock before joining the new key.
+    // A second edit gets a fresh unsaved run instead of chasing a moving tree.
+    let mut moved = false;
+    let (_lock, stored) = loop {
+        let asked = Instant::now();
+        let lock = match store.lock(&found.key) {
+            Ok(lock) => lock,
             Err(e) => return run_unsaved(run, &e),
+        };
+        event.waited_ms += asked.elapsed().as_millis() as u64;
+        let stored = store.get(&found.key);
+        if handoff.is_none() && stored.is_none() && !moved {
+            break (lock, stored);
         }
-    }
+        let current = match identify(run, &root) {
+            Ok(current) => current,
+            Err(e) => return run_unsaved(run, &e),
+        };
+        if current.key == found.key {
+            break (lock, stored);
+        }
+        drop(lock);
+        if moved {
+            event.reason = "inputs changed twice before execution, running without saving".into();
+            say!("cat-tool: {} {}", run.check, event.reason);
+            let ran = observe(run, &root, &current, &mut event);
+            log(&store, &event);
+            return exit(ran.code);
+        }
+        found = current;
+        moved = true;
+    };
+    let key = found.key.clone();
+    event.key.clone_from(&key);
     let events = store.runs();
     let failed_before = events
         .iter()

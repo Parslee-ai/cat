@@ -1666,3 +1666,84 @@ fn a_long_log_is_shortened_without_losing_a_run_or_a_total() {
     assert_eq!(count(1), after.len());
     assert_eq!(count(1) + count(2), text.lines().count() + more + 20);
 }
+
+// The batch reads both inputs before dispatch. One worker and a first
+// check with no history put the edit between that read and the lint.
+fn moving_batch(next: &str) -> Repo {
+    let repo = Repo::on_main();
+    let file = r#"
+[check.advance]
+run = 'cp next src/x'
+in = ["next"]
+[check.lint]
+run = 'echo lint >> "$LOG"; ! grep bad src/x'
+in = ["src"]
+"#;
+    for tree in ["a", "b"] {
+        fs::write(repo.at(&format!("{tree}/cat.toml")), file).unwrap();
+    }
+    fs::write(repo.at("a/next"), next).unwrap();
+    fs::write(repo.at("b/src/x"), next).unwrap();
+    repo
+}
+
+#[test]
+fn moving_batch_joins_the_pass_for_the_updated_inputs_in_either_order() {
+    for warm in [false, true] {
+        let repo = moving_batch("updated");
+        if warm {
+            assert!(check(&repo, "b", &["lint"]).0);
+        }
+        let (passed, text) = check(&repo, "a", &["--jobs", "1"]);
+        assert!(passed, "{text}");
+        assert!(check(&repo, "b", &["lint"]).0);
+        assert_eq!(repo.runs(), 1, "warm={warm}: {text}");
+        fs::write(repo.at("b/src/x"), "one").unwrap();
+        assert!(check(&repo, "b", &["lint"]).0);
+        assert_eq!(repo.runs(), 2, "no pass for the old inputs");
+    }
+}
+
+#[test]
+fn moving_batch_cannot_hide_a_failure_or_skip_a_shadow() {
+    let repo = moving_batch("bad");
+    assert!(check(&repo, "a", &["lint"]).0);
+    assert!(!check(&repo, "a", &["--jobs", "1"]).0);
+    assert!(!check(&repo, "b", &["lint"]).0);
+    assert_eq!(repo.runs(), 3);
+
+    let repo = moving_batch("updated");
+    assert!(check(&repo, "b", &["lint"]).0);
+    assert!(check(&repo, "a", &["--jobs", "1", "--shadow"]).0);
+    assert_eq!(repo.runs(), 2);
+}
+
+#[test]
+fn moving_batch_stops_after_one_replacement_and_publishes_nothing() {
+    let repo = Repo::new();
+    fs::write(
+        repo.at("a/probe"),
+        r#"
+if ! test -f ../first; then touch ../first; echo one
+elif ! test -f ../second; then touch ../second; echo two
+else echo three
+fi
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.at("a/cat.toml"),
+        r#"
+[check.lint]
+run = 'echo lint >> "$LOG"'
+in = ["src"]
+tools = ["sh probe"]
+"#,
+    )
+    .unwrap();
+    for expected in [1, 2, 2] {
+        let (passed, text) = check(&repo, "a", &[]);
+        assert!(passed, "{text}");
+        assert_eq!(repo.runs(), expected, "{text}");
+    }
+}
