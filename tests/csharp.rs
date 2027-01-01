@@ -202,6 +202,90 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
     ordinary(&[], false, "Failed:     1");
 }
 
+/// A volume discount and a small-order guarantee each pass against the
+/// base. The ordinary build has to exercise both contributions together.
+#[test]
+#[ignore = "needs the .NET SDK and the network"]
+fn two_green_slices_still_need_the_combined_gate() {
+    let discount = Project::new("discount");
+    let small = Project::new("small");
+    let price = |threshold| {
+        format!("namespace App; public static class Price {{ public static int Of(int n) => n >= {threshold} ? n : n * 2; }}")
+    };
+    discount.write("App/Price.cs", &price(3));
+    discount.write(
+        "Tests/Other0Tests.cs",
+        "namespace T; public class VolumeTests { [Fact] public void Four() => Assert.Equal(4, App.Price.Of(4)); }",
+    );
+    let guarantee = "namespace T; public class SmallTests { [Fact] public void Three() => Assert.Equal(6, App.Price.Of(3)); }";
+    small.write("Tests/Other1Tests.cs", guarantee);
+
+    // Inspect the compiler inputs in each project, including the ordinary gate.
+    for project in [&discount, &small] {
+        project.write(
+            "Tests/Directory.Build.targets",
+            r#"<Project>
+              <Target Name="RecordInputs" BeforeTargets="CoreCompile">
+                <WriteLinesToFile File="inputs.txt" Lines="@(Compile)" Overwrite="true" />
+              </Target>
+            </Project>"#,
+        );
+    }
+    let inputs = |project: &Project| {
+        let root = project.0.join("Tests");
+        let text = fs::read_to_string(root.join("inputs.txt")).unwrap();
+        let mut files: Vec<_> = text
+            .lines()
+            .map(|line| root.join(line))
+            .filter(|file| file.parent() == Some(root.as_path()))
+            .map(|file| file.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        files.sort();
+        files
+    };
+    std::thread::scope(|scope| {
+        let left = scope.spawn(|| discount.slice("VolumeTests"));
+        let right = scope.spawn(|| small.slice("SmallTests"));
+        for run in [left, right] {
+            let (passed, text) = run.join().unwrap();
+            assert!(passed && text.contains("Passed:     1"), "{text}");
+            assert!(!text.contains("running it as it is"), "{text}");
+        }
+    });
+    assert_eq!(inputs(&discount), ["Other0Tests.cs", "Usings.cs"]);
+    assert_eq!(inputs(&small), ["Other1Tests.cs", "Usings.cs"]);
+
+    discount.write("Tests/Other1Tests.cs", guarantee);
+    let mut whole: Vec<_> = fs::read_dir(discount.0.join("Tests"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".cs"))
+        .collect();
+    whole.sort();
+    assert_eq!(whole.len(), 12);
+    let gate = |passes: bool| {
+        let done = Command::new("dotnet")
+            .args(["test", "Tests", "--logger", "console;verbosity=normal"])
+            .env("DOTNET_CLI_UI_LANGUAGE", "en")
+            .current_dir(&discount.0)
+            .output()
+            .unwrap();
+        let text = String::from_utf8([done.stdout, done.stderr].concat()).unwrap();
+        assert_eq!(done.status.success(), passes, "{text}");
+        assert!(text.contains("Passed T.VolumeTests.Four"), "{text}");
+        let expected = if passes { "Passed" } else { "Failed" };
+        assert!(
+            text.contains(&format!("{expected} T.SmallTests.Three")),
+            "{text}"
+        );
+        assert!(text.contains("Total tests: 10"), "{text}");
+        assert_eq!(inputs(&discount), whole);
+    };
+    gate(false);
+    discount.write("App/Price.cs", &price(4));
+    gate(true);
+}
+
 /// Each once passed in a slice and failed in the whole project: a file that
 /// changes a test without the test naming it.
 #[test]
