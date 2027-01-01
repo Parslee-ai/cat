@@ -1,3 +1,4 @@
+import queue
 import sys
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from admit import Admission, fingerprint, verify  # noqa: E402
+from admit import Admission, available, fingerprint, serve, verify  # noqa: E402
 
 
 class AdmissionTests(unittest.TestCase):
@@ -17,6 +18,81 @@ class AdmissionTests(unittest.TestCase):
 
     def ask(self, key, name="a", bundle="same"):
         self.host.request(dict(id=key, test=name, bundle=bundle))
+
+    def test_worker_dispatches_existing_lines_before_taking_slots(self):
+        import io
+        import json
+
+        # Finish reading before the scheduler runs. No sleep or race with stdin.
+        events = [
+            dict(id=str(i), test=name, bundle="same")
+            for i, name in enumerate(["a", "b", "c", "b", "c", "d"])
+        ]
+        events.append(dict(id="3", withdraw=True))
+        lines = io.StringIO("".join(json.dumps(e) + "\n" for e in events))
+        output = io.StringIO()
+        args = SimpleNamespace(
+            root=None, limit=4, independent=False, meter=False, jobs=2
+        )
+        with (
+            patch("admit.threading") as reader,
+            patch("admit.fingerprint", return_value="same"),
+            patch("admit.verify", return_value="observed-pass") as verify_run,
+            patch("sys.stdin", lines),
+            patch("sys.stdout", output),
+        ):
+            reader.Thread.side_effect = lambda target, daemon: SimpleNamespace(
+                start=target
+            )
+            serve(args)
+        verify_run.assert_called_once_with(args, "same", ["a", "b", "c", "d"])
+        replies = list(map(json.loads, output.getvalue().splitlines()))
+        self.assertEqual(
+            [
+                (e["id"], e["status"])
+                for e in replies
+                if e["status"] in ("observed-pass", "withdrawn")
+            ],
+            [("3", "withdrawn")] + [(i, "observed-pass") for i in "01245"],
+        )
+
+    def test_waiting_lines_share_one_run_without_waiting_for_more(self):
+        events = queue.Queue()
+        names = ["a", "b", "c", "b", "c", "d"]
+        self.host.limit = 4
+        for i, name in enumerate(names):
+            events.put(("request", dict(id=str(i), test=name, bundle="same")))
+        for kind, request in available(events, self.host.limit):
+            self.assertEqual(kind, "request")
+            self.host.request(request)
+        run, selected = self.host.start()
+        self.assertEqual(selected, ["a", "b", "c", "d"])
+        self.assertFalse(self.host.pending)
+        self.host.finish(run, "nonzero")
+        self.assertEqual(
+            [(e["id"], e["test"]) for e in self.events if e["status"] == "nonzero"],
+            [(str(i), name) for i, name in enumerate(names)],
+        )
+
+    def test_stream_stops_at_completions_and_preserves_default_dispatch(self):
+        events = queue.Queue()
+        first = ("request", {"id": "a"})
+        second = ("request", {"id": "b"})
+        done = ("done", 1)
+        for event in [first, second, done, first]:
+            events.put(event)
+        self.assertEqual(list(available(events, 1)), [first])
+        self.assertEqual(list(available(events, 4)), [second, done])
+        self.assertEqual(list(available(events, 4)), [first])
+
+    def test_busy_stream_yields_and_ready_lists_dispatch_immediately(self):
+        events = queue.Queue()
+        events.put(("request", {"ready": []}))
+        for i in range(65):
+            events.put(("request", {"id": str(i)}))
+        self.assertEqual(len(list(available(events, 2))), 1)
+        self.assertEqual(len(list(available(events, 2))), 64)
+        self.assertEqual(len(list(available(events, 2))), 1)
 
     def test_ready_overlapping_selections_keep_per_request_evidence(self):
         self.host.request(

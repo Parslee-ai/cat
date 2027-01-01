@@ -141,13 +141,17 @@ ID required by each caller and require all its observed passes. Send
 withdrawals separately. Never combine tests that require separate processes
 or independent observations. Do not hold requests to fill a list.
 
-The first request starts immediately if capacity is free. Another request for
-a running test joins without taking a slot. Withdrawing releases only that
+With the default limit, the first request starts immediately if capacity is free.
+Another request for a running test joins without taking a slot. Withdrawing releases only that
 consumer. Pending work starts in arrival order as slots free up. By default
 each process runs one distinct test. For compatible, order-independent tests
 only, set `--limit` to combine up to 64 distinct waiting tests in one process.
-There is no timer to gather a larger group. Completed results never serve
-future requests. Closing input drains the queue.
+With a higher limit the worker also takes up to 64 lines already in its
+event queue before dispatch. It stops on a completion, a ready list, end
+of input or an empty queue. There is no timer to gather a larger group.
+A burst of individual lines can still split across processes. Use a ready
+list when the host already knows the whole selection.
+Completed results never serve future requests. Closing input drains the queue.
 
 Use `queued`, `joined`, `admitted` and `finished` to trace the physical work.
 Only per-ID `observed-pass` means the exact names and counts were observed.

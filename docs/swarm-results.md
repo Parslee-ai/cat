@@ -69,6 +69,32 @@ The last two comparisons used private workloads. Only the public fixtures can be
 reproduced from this repository. The rows have different denominators and
 cannot be added together.
 
+## When callers send separate lines
+
+Two callers requested ABC and BCD on one prebuilt bundle. With two slots
+and `--limit 4`, the [admission worker](../tools/README.md#join-test-requests-before-admission)
+can now take lines already waiting together before launching a process.
+It never sleeps to form a group. This helps hosts that send individual lines.
+Hosts already sending one ready list could already achieve one launch.
+
+[Six matched pairs](swarm-stream.csv) per language compared the worker at
+`122fdfa` with the new worker on a single Mac. Each trial sent six lines
+in one write after startup, alternating which worker ran first. Both workers
+executed exactly four test bodies and returned all six named passes per
+trial. Launches fell from 18 to 6 per language, avoiding 24 bundle scans.
+
+| Language | Sum of caller waits | Full session elapsed | Full worker CPU |
+| --- | ---: | ---: | ---: |
+| Rust | 0.334 → 0.168 s | 0.827 → 0.764 s | 0.783 → 0.684 s |
+| C# | 30.42 → 15.05 s | 16.11 → 8.44 s | 20.81 → 7.67 s |
+
+Wait runs from the write through the last required reply for each caller.
+Full session time includes launch and shutdown. CPU includes the worker
+and its reaped children. No per-run metering was enabled in these trials.
+These are scripted callers on private test artifacts. Independently arriving
+lines may still split. Grouping can spread one failure to every caller.
+Use this only for compatible tests. The default remains one name per process.
+
 ## What would establish higher productivity?
 
 Use the [pilot criteria](swarm.md#goal) separately for Rust and C#. Compare
