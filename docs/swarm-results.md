@@ -284,3 +284,44 @@ host cannot establish an identical build cheaply, keep requests separate.
 No evidence here establishes how often live agents have compatible
 requests, how much productive time they regain or how many more correct
 changes they land. Keep normal integration checks and seven-day review.
+
+## Stop before checking an impossible merge
+
+An advisory watcher can [stop on a Git conflict](../tools/README.md#check-a-proposed-landing-batch).
+This helps when the immediate decision is whether an ordered group can land
+and separate checks have no other consumer. It cannot detect a semantic
+collision in code that merges cleanly.
+
+On January 1, 2027 we screened local remote-tracking heads outside main,
+newest first, within a 24-hour commit window. We took up to 32 distinct
+tips changing the target language with a known merge base. Of 32 Rust
+tips, nine conflicted with main and nine had no remaining tree change.
+Of 18 C# tips, one conflicted with main. Among independent pairs of
+nonempty changes that applied individually, Git rejected three of 91
+Rust combinations and zero of 135 C# combinations in that order.
+
+We replayed every such pair sharing a changed language path, plus each
+individually conflicting tip paired with the first eligible partner.
+Both arms used two slots, fresh processes, Git object mode and identical
+syntax checks of up to four selected files with rustfmt or Roslyn.
+We alternated order. Times in seconds sum complete command invocations.
+
+| Selected groups | Pairs | Checks, default → early | Child CPU | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Rust, mergeable | 13 | 52 → 52 | 38.09 → 38.31 | 26.11 → 26.28 |
+| Rust, group conflict | 3 | 9 → 0 | 9.38 → 2.18 | 7.49 → 2.38 |
+| Rust, individual conflict | 9 | 18 → 0 | 18.39 → 6.40 | 13.78 → 7.16 |
+| C#, mergeable | 3 | 12 → 12 | 4.13 → 4.11 | 3.33 → 3.28 |
+| C#, individual conflict | 1 | 2 → 0 | 1.03 → 0.41 | 0.83 → 0.46 |
+
+All 29 top-level decisions agreed. All mergeable groups retained the
+same control and combined trees and results. An early stop gives **no
+evidence** about the skipped checks. All available controls happened to
+pass in the reference runs. If one fails, the default can instead report
+inconclusive controls. Keep the default for independent checks and audits.
+
+This selected replay overrepresents conflicts. Branches may already be
+abandoned. One comparison per pair on a busy host cannot establish live
+frequency, compiler savings, blocked time or accepted throughput.
+To reproduce the skip, stale, repair and audit checks with local fixtures
+run `python3 -m unittest test_batch test_staged` in `bench/swarm`.

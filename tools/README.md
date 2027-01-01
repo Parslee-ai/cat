@@ -31,6 +31,21 @@ combined tree is built by successive Git merges in a temporary repository.
 No active worktree is changed. Compare the returned tree with the actual
 landing tree. Conflict resolutions, generators or rebasing may change it.
 
+For an advisory watcher whose only question is whether the group can
+land, add `--stop-on-conflict` before `--` in either `integrate.py` or
+`staged.py`. Git first combines the heads in order and checks each against
+the base. If a head cannot merge alone, the result is
+`inconclusive-controls` (exit 2). If only the ordered combination conflicts,
+it is `merge-conflict` (exit 1). Both early reports have empty `cases`,
+a list of `conflicting_controls` and a boolean `group_conflict`.
+A conflict in a prefix also blocks the order. No test ran and no behavioral
+conclusion follows. Repair the conflict and check the revised group.
+
+This option clears remembered passes on a conflict. Audit mode and the
+default behavior still run every available check. Leave the option off
+when individual results are independently needed or a failing control
+should take precedence over a group conflict. Keep required gates separate.
+
 A failed combination needs a second matching failure and passing controls
 to count as an interaction. The observer then tries removing each member in
 order. It retains a smaller reproducer only when the same diagnostic repeats.
