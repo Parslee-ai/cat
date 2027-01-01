@@ -67,6 +67,8 @@ jobs:
       - run: cargo install --locked --path . --root "$RUNNER_TEMP/cat"
       - name: Verify named tests before another checkout can reuse a pass
         run: CAT_TEST_BINARY="$RUNNER_TEMP/cat/bin/cat-tool" python3 -m unittest discover -s bench/swarm -p 'test_draft.py'
+      - name: Keep all five Rust and C# outputs after a fresh audit
+        run: CAT_TEST_BINARY="$RUNNER_TEMP/cat/bin/cat-tool" python3 -m unittest discover -s bench/swarm -p 'test_outputs.py'
       - name: A second checkout reuses the first one's pass
         run: |
           export PATH="$RUNNER_TEMP/cat/bin:$PATH"
