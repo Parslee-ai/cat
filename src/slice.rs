@@ -647,7 +647,7 @@ fn run(command: &[String], plan: &Plan, folder: &Path) -> Result<Outcome, String
             .iter()
             .any(|summary| line.contains(summary));
         if line.contains("CAT_SLICE_GUARD_MISSING") {
-            doubt = Some("this project does not import the CAT guard".into());
+            doubt = Some("this project does not import the CAT guard");
         } else if line.contains("No test matches") || line.contains("No test is available") {
             doubt = Some("it found no tests");
         } else if doubt.is_none() && blames_slice(&line, plan) {
