@@ -1,6 +1,8 @@
 """Require a fresh passing result for every named test before CAT can reuse a pass."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -32,9 +34,53 @@ def rust_rows(output, code):
     return [(name, status == "ok") for name, status in rows]
 
 
-def dotnet_rows(trx, artifact, code):
+def case_inventory(path, artifact, names):
+    # Each reviewed row pins a method, VSTest ID and display name. A method
+    # alone cannot tell us whether all of its data rows were discovered.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"sha256", "cases"}
+        or not isinstance(data["cases"], list)
+    ):
+        raise ValueError("invalid case inventory")
+    cases = {}
+    for row in data["cases"]:
+        if (
+            not isinstance(row, list)
+            or len(row) != 3
+            or not all(isinstance(v, str) and v.strip() for v in row)
+        ):
+            raise ValueError("invalid case row")
+        method, key, label = row
+        if key in cases or not (label == method or label.startswith(method + "(")):
+            raise ValueError("ambiguous case identity")
+        cases[key] = (method, label)
+    if {method for method, _ in cases.values()} != set(names):
+        raise ValueError("inventory does not cover the selected methods")
+    digest = hashlib.sha256()
+    with artifact.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != data["sha256"]:
+        raise ValueError("inventory belongs to another assembly")
+    return cases
+
+
+def dotnet_rows(trx, artifact, code, cases=None):
     root = ET.parse(trx).getroot()
+    if cases is not None and any(
+        len(root.findall(path)) != 1
+        for path in (
+            "{*}TestDefinitions",
+            "{*}Results",
+            "{*}ResultSummary",
+            "{*}ResultSummary/{*}Counters",
+        )
+    ):
+        raise ValueError("need one complete test run")
     definitions = {}
+    executions = {}
     for unit in root.findall("{*}TestDefinitions/{*}UnitTest"):
         method = unit.find("{*}TestMethod")
         key = unit.attrib["id"]
@@ -45,13 +91,38 @@ def dotnet_rows(trx, artifact, code):
         ):
             raise ValueError("unexpected test definition")
         definitions[key] = method.attrib["className"] + "." + method.attrib["name"]
+        if cases is not None:
+            execution = unit.find("{*}Execution")
+            if (
+                cases.get(key) != (definitions[key], unit.get("name"))
+                or len(unit.findall("{*}TestMethod")) != 1
+                or len(unit.findall("{*}Execution")) != 1
+                or execution is None
+                or not execution.get("id")
+            ):
+                raise ValueError("unexpected case definition")
+            executions[key] = execution.attrib["id"]
+    if cases is not None and (
+        not cases
+        or definitions.keys() != cases.keys()
+        or len(set(executions.values())) != len(cases)
+    ):
+        raise ValueError("incomplete or ambiguous case definitions")
     rows = []
     for test in root.findall("{*}Results/{*}UnitTestResult"):
         status = test.attrib["outcome"]
-        name = definitions[test.attrib["testId"]]
-        if status not in ("Passed", "Failed") or test.attrib["testName"] != name:
+        key = test.attrib["testId"]
+        name = definitions[key]
+        label = name
+        if cases is not None:
+            if key not in executions or executions.pop(key) != test.get("executionId"):
+                raise ValueError("unexpected case execution")
+            label = cases[key][1]
+        if status not in ("Passed", "Failed") or test.attrib["testName"] != label:
             raise ValueError("need one explicit result per test")
         rows.append((name, status == "Passed"))
+    if executions:
+        raise ValueError("missing case results")
     failed = sum(not ok for _, ok in rows)
     summary = root.find("{*}ResultSummary")
     counts = root.find("{*}ResultSummary/{*}Counters")
@@ -64,12 +135,20 @@ def dotnet_rows(trx, artifact, code):
         or counts is None
         or summary.get("outcome") != ("Failed" if failed else "Completed")
         or any(counts.get(k) != str(v) for k, v in expected.items())
+        or (
+            cases is not None
+            and any(
+                value != "0"
+                for key, value in counts.attrib.items()
+                if key not in expected
+            )
+        )
     ):
         raise ValueError("inconsistent VSTest result")
     return rows
 
 
-def execute(language, artifact, names, timeout):
+def execute(language, artifact, names, timeout, cases=None):
     with tempfile.TemporaryDirectory() as folder:
         if language == "rust":
             cmd = [
@@ -94,7 +173,7 @@ def execute(language, artifact, names, timeout):
         )
         if language == "rust":
             return rust_rows(run.stdout, run.returncode)
-        return dotnet_rows(Path(folder) / "run.trx", artifact, run.returncode)
+        return dotnet_rows(Path(folder) / "run.trx", artifact, run.returncode, cases)
 
 
 def main(argv=None):
@@ -103,12 +182,18 @@ def main(argv=None):
     parser.add_argument("artifact", type=Path)
     parser.add_argument("names", nargs="+")
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument(
+        "--cases", type=Path, help="reviewed C# case inventory for this assembly"
+    )
     args = parser.parse_args(argv)
+    if args.cases and args.language != "csharp":
+        parser.error("--cases requires csharp")
     if not valid_selection(args.names) or args.timeout < 1:
         parser.error("supply distinct exact test names and a positive timeout")
     try:
         artifact = args.artifact.resolve(strict=True)
-        rows = execute(args.language, artifact, args.names, args.timeout)
+        cases = case_inventory(args.cases, artifact, args.names) if args.cases else None
+        rows = execute(args.language, artifact, args.names, args.timeout, cases)
     except (
         KeyError,
         ValueError,
@@ -118,7 +203,8 @@ def main(argv=None):
     ) as e:
         print(f"Cannot verify test execution ({type(e).__name__})", file=sys.stderr)
         return 2
-    if sorted(name for name, _ in rows) != sorted(args.names):
+    expected = [name for name, _ in cases.values()] if cases else args.names
+    if sorted(name for name, _ in rows) != sorted(expected):
         print("Test results do not match the requested names", file=sys.stderr)
         return 2
     for name, passed in rows:

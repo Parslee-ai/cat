@@ -96,6 +96,43 @@ it from earlier passes recorded using raw exit codes. Declare any additional
 inputs and environment settings. Keep independent verification separate
 when each participant needs a fresh execution.
 
+### Reuse completed C# test groups on a retry
+
+Give each independently repeatable group its own check. If the overall job
+times out, CAT can reuse completed checks on identical inputs and run the
+unfinished ones. Keep an independent gate when policy requires another run.
+
+For parameterized tests with **stable, unique VSTest case IDs**, supply a
+reviewed list of every expected case for the exact test assembly. For example,
+
+```toml
+[check.price_cases]
+run = "python3 tools/exact.py csharp bundle/Price.Tests.dll Price.Tests.Discount --cases price.json"
+in = ["tools/exact.py", "bundle", "price.json"]
+tools = ["python3 --version", "dotnet --info"]
+```
+
+In `price.json`, set `sha256` to the lowercase SHA-256 of the DLL. Each row
+contains the fully qualified method, TRX test ID and exact display name.
+
+```json
+{
+  "sha256": "<assembly digest>",
+  "cases": [
+    ["Price.Tests.Discount", "<first testId>", "Price.Tests.Discount(quantity: 1)"],
+    ["Price.Tests.Discount", "<second testId>", "Price.Tests.Discount(quantity: 5)"]
+  ]
+}
+```
+
+Verify completeness independently before using the list. Generating it from
+the run being checked can hide missing cases. Keep it private if labels
+contain sensitive arguments. Declare any other inputs such as fixtures,
+source files, adapters and environment. Use ordinary execution for dynamic
+data, repeated IDs, changing labels, skips or incompatible test isolation.
+The check rejects mismatches. It never authorizes a partial group or
+a whole gate based on matching totals.
+
 **Finding the inputs.** On macOS, let CAT write the entry:
 
 ```sh
