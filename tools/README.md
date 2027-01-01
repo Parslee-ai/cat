@@ -624,6 +624,38 @@ uncertain requests independently. The default timeout is 120 seconds per
 test invocation. Bound the build via the host. Keep independent integration
 and release checks. See [measurements and limits](../docs/swarm-results.md#one-build-for-four-callers).
 
+### Drop obsolete requests before compilation
+
+A detached merge checkout can stay unchanged long after its author has
+pushed a replacement. For a caller interested only in the latest revision,
+pass `--follow /path/to/trusted/checkout` before `--` and include the
+full branch ref and originally requested branch commit on that request.
+For example, replace the sample hash with the author commit used to
+prepare this build.
+
+```json
+[
+  {"id":"author","tests":["parsing"],"ref":"refs/remotes/origin/topic","head":"0123456789abcdef0123456789abcdef01234567"},
+  {"id":"reviewer","tests":["sorting"]}
+]
+```
+
+The host must refresh the local ref from its trusted source before calling
+CAT. Use the author commit, not the detached merge commit. CAT does no
+network lookups. Invoke at dispatch when a slot is available. If the
+command queues elsewhere, a change during that wait can still cost a
+build. Recheck the authoritative revision before accepting any result.
+
+A different tip returns `stale`. An unavailable ref returns `inconclusive`.
+Neither supplies a pass. If every request drops out, CAT exits 2 without
+starting the build. Otherwise the reviewer still gets the snapshot.
+CAT checks pinned requests again before their test work and before
+reporting a pass. A test failure remains visible. CAT never cancels a
+running process or submits a replacement. The host must submit new
+inputs separately. Leave historical checks, fixed revisions and
+independent gates unpinned. A branch check cannot detect an unrefreshed
+ref, a move away and back, edits in place or changes to the merge base.
+
 ## Find repeated C# work before a scoped sweep
 
 Use `scope.py` on one ordered list of VSTest filters against the same

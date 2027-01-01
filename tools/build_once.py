@@ -15,12 +15,24 @@ from admit import fingerprint
 import exact
 
 
-def requests(data):
+def requests(data, follow=None):
     if not isinstance(data, list) or not 1 <= len(data) <= 1024:
         raise ValueError("expected a nonempty list of requests")
     seen = set()
     for item in data:
-        if not isinstance(item, dict) or set(item) != {"id", "tests"}:
+        if not isinstance(item, dict):
+            raise ValueError("expected a request")
+        if follow is not None and set(item) == {"id", "tests", "ref", "head"}:
+            if (
+                not isinstance(item["ref"], str)
+                or not re.fullmatch(
+                    r"refs/(?:heads|remotes)/[A-Za-z0-9._/-]+", item["ref"]
+                )
+                or not isinstance(item["head"], str)
+                or not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", item["head"])
+            ):
+                raise ValueError("expected a full branch ref and object ID")
+        elif set(item) != {"id", "tests"}:
             raise ValueError("expected id and tests")
         key, names = item["id"], item["tests"]
         if (
@@ -36,7 +48,38 @@ def requests(data):
     return data
 
 
+def obsolete(args, item):
+    # The producer may be a permanent merge snapshot. Only a consumer
+    # explicitly following a branch can lose interest when that branch moves.
+    if "ref" not in item:
+        return None
+    try:
+        current = subprocess.check_output(
+            [
+                "git",
+                "--git-dir",
+                str(args.follow / ".git"),
+                "show-ref",
+                "--verify",
+                "--hash",
+                item["ref"],
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=5,
+        ).strip()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return dict(**item, status="inconclusive")
+    if len(current) != len(item["head"]) or not re.fullmatch("[a-f0-9]+", current):
+        return dict(**item, status="inconclusive")
+    if current != item["head"]:
+        return dict(**item, status="stale", current=current)
+    return None
+
+
 def check(args, digest, item):
+    if result := obsolete(args, item):
+        return result
     names = item["tests"]
     try:
         with tempfile.TemporaryDirectory() as folder:
@@ -63,14 +106,25 @@ def run(args, command, items):
     # Never let a successful no-op present an old executable as a new build.
     if args.root.is_symlink() or (args.root.exists() and any(args.root.iterdir())):
         raise ValueError("use a fresh output directory")
+    ready = []
+    for item in items:
+        if result := obsolete(args, item):
+            yield result
+        else:
+            ready.append(item)
+    if not ready:
+        return
     subprocess.run(command, check=True, stdout=sys.stderr)
     digest = fingerprint(args.root)
     if not (args.root / args.artifact).is_file():
         raise ValueError("build did not produce the requested executable")
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        jobs = [pool.submit(check, args, digest, item) for item in items]
+        jobs = {pool.submit(check, args, digest, item): item for item in ready}
         for job in as_completed(jobs):
-            yield dict(bundle=digest, **job.result())
+            row = job.result()
+            if row["status"] == "observed-pass":
+                row = obsolete(args, jobs[job]) or row
+            yield dict(bundle=digest, **row)
 
 
 def main(argv):
@@ -79,6 +133,9 @@ def main(argv):
     parser.add_argument("root", type=Path)
     parser.add_argument("artifact", type=Path)
     parser.add_argument("requests", type=Path)
+    parser.add_argument(
+        "--follow", type=Path, help="trusted checkout with consumer branch refs"
+    )
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument(
         "--timeout", type=int, default=120, help="seconds per test process"
@@ -94,7 +151,7 @@ def main(argv):
     ):
         parser.error("use a relative artifact and positive limits")
     try:
-        items = requests(json.loads(args.requests.read_bytes()))
+        items = requests(json.loads(args.requests.read_bytes()), args.follow)
         outcomes = set()
         for result in run(args, argv[split + 1 :], items):
             print(json.dumps(result), flush=True)
