@@ -20,14 +20,44 @@ def api(path):
     )
 
 
-def candidate(run, artifacts, run_id, name):
-    if not (
-        run["id"] == run_id
+def original_run(run):
+    return (
+        type(run["id"]) is int
+        and run["id"] > 0
         and run["run_attempt"] == 1
         and run["path"] == WORKFLOW
         and run["event"] in ("pull_request", "push")
         and run["repository"]["full_name"] == REPO
         and run["head_repository"]["id"] == run["repository"]["id"]
+    )
+
+
+def main_run(commit):
+    listing = json.loads(api(
+        f"workflows/test.yml/runs?event=push&branch=main&head_sha={commit}"
+    ))
+    if listing["total_count"] != 1:
+        raise ValueError("need one main push for this commit")
+    run, = listing["workflow_runs"]
+    if not (
+        run["event"] == "push"
+        and run["head_branch"] == "main"
+        and run["head_sha"] == commit
+        and original_run(run)
+    ):
+        raise ValueError("unexpected main run")
+    if run["status"] in ("queued", "in_progress", "waiting", "pending", "requested"):
+        raise SystemExit(
+            f"CAT build pending at https://github.com/{REPO}/actions/runs/{run['id']}. "
+            "Retry after it passes to avoid another build."
+        )
+    return run
+
+
+def candidate(run, artifacts, run_id, name):
+    if not (
+        run["id"] == run_id
+        and original_run(run)
         and run["status"] == "completed"
         and run["conclusion"] == "success"
     ):
@@ -78,7 +108,7 @@ def verified(data, item, commit, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", type=int, required=True)
+    parser.add_argument("--run", type=int, help="explicit run ID (default: find the main push)")
     parser.add_argument(
         "--commit",
         required=True,
@@ -93,13 +123,17 @@ def main():
     if (
         not os_name
         or not arch
-        or args.run < 1
+        or (args.run is not None and args.run < 1)
         or not re.fullmatch("[0-9a-f]{40}", args.commit)
     ):
         parser.error("unsupported platform or invalid run or commit")
     name = f"cat-tool-{os_name}-{arch}"
+    if args.run is None:
+        run = main_run(args.commit)
+        args.run = run["id"]
+    else:
+        run = json.loads(api(f"runs/{args.run}"))
     path = f"runs/{args.run}"
-    run = json.loads(api(path))
     listing = json.loads(api(path + "/artifacts"))
     if listing["total_count"] != len(listing["artifacts"]):
         raise ValueError("incomplete artifact list")

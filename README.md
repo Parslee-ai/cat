@@ -12,6 +12,10 @@ This is the first piece: run a command once for each set of inputs, and let ever
 worktree of the repository use the result. The command is `cat-tool`, because
 `cat` already means something in every shell.
 
+For a local trial of a trusted main commit, [check for a matching CI
+build](tools/README.md#use-an-existing-cat-build-before-requesting-a-local-slot)
+before queuing a local compile. To install from source, run
+
 ```sh
 cargo install --locked --git https://github.com/Parslee-ai/cat
 ```
