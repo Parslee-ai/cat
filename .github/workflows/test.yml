@@ -35,12 +35,17 @@ jobs:
           python3 repair.py --pairs 1 > "$RUNNER_TEMP/swarm-repair.jsonl"
           python3 dispatch_budget.py --first-failure --pairs 1 > "$RUNNER_TEMP/group-budget.jsonl"
           python3 -m unittest test_limits
+      - name: Check compatible and missed plans against the same repair policy
+        if: runner.os == 'Linux'
+        working-directory: bench/swarm
+        run: python3 dispatch_budget.py --matched --pairs 1 > "$RUNNER_TEMP/matched-repair.jsonl"
       - uses: actions/upload-artifact@v4
         with:
           name: swarm-repair-${{ runner.os }}-${{ runner.arch }}
           path: |
             ${{ runner.temp }}/swarm-repair.jsonl
             ${{ runner.temp }}/group-budget.jsonl
+            ${{ runner.temp }}/matched-repair.jsonl
           if-no-files-found: error
           retention-days: 30
       - name: Check seven-day review of integrated outcomes
