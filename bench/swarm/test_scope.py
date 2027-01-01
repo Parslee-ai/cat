@@ -1,0 +1,134 @@
+import itertools
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from exact import dotnet_rows  # noqa: E402
+from scope import expression, parse, plan  # noqa: E402
+
+
+class Scope(unittest.TestCase):
+    def test_only_an_earlier_retained_term_can_cover_a_later_one(self):
+        filters = [
+            expression(["Read", "ReadAll"]),
+            expression(["CanReadAll", "Save"]),
+            expression(["Read", "SaveOne", "Can"]),
+        ]
+        result = plan(filters)
+        self.assertEqual(
+            result["proposed"], [filters[0], expression(["Save"]), expression(["Can"])]
+        )
+        self.assertEqual(
+            result["covered"],
+            [
+                dict(chunk=1, term="CanReadAll", earlier=0, witness="Read"),
+                dict(chunk=2, term="Read", earlier=0, witness="Read"),
+                dict(chunk=2, term="SaveOne", earlier=1, witness="Save"),
+            ],
+        )
+
+    def test_keep_whole_chunk_when_all_covered_and_preserve_case(self):
+        filters = list(map(expression, [["A"], ["AB"], ["ab", "X"]]))
+        self.assertEqual(plan(filters), dict(proposed=filters, covered=[]))
+
+    def test_reject_entire_unsupported_plan(self):
+        good = expression(["A"])
+        for bad in [
+            None,
+            "",
+            expression([]),
+            expression(["X&Y"]),
+            expression(["a.b"]),
+            good.replace("~", "="),
+            good.replace("Integration", "Slow"),
+            good + " ",
+            good + "|" + good,
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                plan([good, expression(["AB", "X"]), bad])
+
+    def test_preserve_union_for_every_order(self):
+        groups = list(map(expression, [["AA", "B"], ["A", "BA"], ["AB", "BBB"]]))
+        names = ["".join(chars) for chars in itertools.product("ABC", repeat=5)]
+
+        def selected(filters):
+            return {
+                name for f in filters for t in parse(f) for name in names if t in name
+            }
+
+        for order in itertools.permutations(groups):
+            candidate = plan(list(order))["proposed"]
+            self.assertEqual(selected(order), selected(candidate))
+            self.assertEqual(plan(candidate)["proposed"], candidate)
+
+
+class VSTest(unittest.TestCase):
+    @unittest.skipUnless(
+        os.environ.get("CAT_SCOPE_DOTNET"), "requires .NET 10 and NuGet"
+    )
+    def test_earlier_chunk_keeps_the_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "Fixture.csproj").write_text("""<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+<ItemGroup>
+<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+<PackageReference Include="xunit" Version="2.9.2" />
+<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+</ItemGroup></Project>""")
+            (root / "Tests.cs").write_text("""using Xunit;
+namespace Fixture;
+public class ReadTests {
+    [Fact] public void Reads() { }
+    [Fact, Trait("Category","Integration")] public void Excluded() => Assert.Fail();
+}
+public class BulkReadTests {
+    [Fact] public void Broken() => Assert.Fail();
+}
+public class WriteTests {
+    [Fact] public void Writes() { }
+}""")
+            subprocess.run(
+                ["dotnet", "build"],
+                cwd=root,
+                check=True,
+                timeout=180,
+            )
+            dll = root / "bin/Debug/net10.0/Fixture.dll"
+
+            def run(label, query):
+                proc = subprocess.run(
+                    [
+                        "dotnet",
+                        "vstest",
+                        str(dll),
+                        "--TestCaseFilter:" + query,
+                        "--ResultsDirectory:" + str(root),
+                        "--Logger:trx;LogFileName=" + label + ".trx",
+                    ],
+                    cwd=root,
+                    timeout=90,
+                    capture_output=True,
+                    text=True,
+                )
+                return sorted(
+                    dotnet_rows(root / (label + ".trx"), dll, proc.returncode)
+                )
+
+            original = [
+                expression(["ReadTests"]),
+                expression(["BulkReadTests", "WriteTests"]),
+            ]
+            first, last = plan(original)["proposed"]
+            self.assertEqual(first, original[0])
+            broken = ("Fixture.BulkReadTests.Broken", False)
+            write = ("Fixture.WriteTests.Writes", True)
+            self.assertEqual(
+                run("first", first), [broken, ("Fixture.ReadTests.Reads", True)]
+            )
+            self.assertEqual(run("original", original[1]), [broken, write])
+            self.assertEqual(run("trimmed", last), [write])

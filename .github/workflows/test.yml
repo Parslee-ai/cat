@@ -48,6 +48,10 @@ jobs:
             ${{ runner.temp }}/matched-repair.jsonl
           if-no-files-found: error
           retention-days: 30
+      - name: Preserve C# failures across overlapping scoped filters
+        if: runner.os == 'Linux'
+        working-directory: bench/swarm
+        run: CAT_SCOPE_DOTNET=1 python3 -m unittest test_scope
       - name: Check seven-day review of integrated outcomes
         run: python3 -m unittest discover -s bench/swarm -p 'test_follow.py'
       - name: Check concurrent admission and per-run CPU accounting

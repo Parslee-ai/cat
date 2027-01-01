@@ -623,3 +623,39 @@ identities or build errors. A failed build can produce no rows. Rerun
 uncertain requests independently. The default timeout is 120 seconds per
 test invocation. Bound the build via the host. Keep independent integration
 and release checks. See [measurements and limits](../docs/swarm-results.md#one-build-for-four-callers).
+
+## Find repeated C# work before a scoped sweep
+
+Use `scope.py` on one ordered list of VSTest filters against the same
+immutable assembly, adapter, environment and exclusions. The whole sweep
+must have a single coverage obligation. Keep mandatory passes, independent
+observations, retries and different consumers' gates separate.
+
+```sh
+python3 tools/scope.py <<'JSON'
+[
+  "(FullyQualifiedName~ReadTests)&Category!=Integration",
+  "(FullyQualifiedName~BulkReadTests|FullyQualifiedName~WriteTests)&Category!=Integration"
+]
+JSON
+```
+
+The first filter already selects every name containing `BulkReadTests`.
+The proposed second filter keeps `WriteTests`. Each entry in `covered`
+names a removed term, its zero-based chunk and the earlier retained term
+that covers it. `proposed` preserves invocation order and never empties a
+filter. Only the literal grammar above with ASCII identifiers up to 256
+characters is supported. On a nonzero exit keep the entire original plan.
+
+This is an advisory comparison. It cannot prove that a particular test ran.
+Before adopting any proposal, run both sweeps in isolation and compare
+test IDs, methods, data rows, outcomes and complete run summaries for
+every project. Retain the original obligations for each selected class.
+A no-match response contributes zero observations. Reject an incomplete
+sweep, a hidden failure, a changed bundle or an order-dependent result.
+Keep the ordinary gate authoritative.
+
+Run `CAT_SCOPE_DOTNET=1 python3 -m unittest discover -s bench/swarm -p test_scope.py`
+with the .NET 10 SDK and NuGet access. Linux CI verifies that a broken
+test selected twice remains a failure in the first chunk, a distinct
+test runs in the second and the integration exclusion holds.
