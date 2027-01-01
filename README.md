@@ -227,6 +227,12 @@ as `bin`, are then left out as its own work and listed under `skip`. A check may
 read those folders and nothing in them counts, so an edit made there by hand goes
 unnoticed.
 
+**Edits while waiting.** When a queued check finds different inputs, CAT
+releases the original lock, joins work for the new inputs and checks them
+again under their own lock. A second change before execution makes CAT run
+without saving. A change to source during execution still makes the answer
+inconclusive. Shadow checks still run.
+
 **Checks that fail at random.** A check that passed and failed on the same inputs
 is named and always runs, whatever its inputs, until it has passed 20 more times.
 CAT can only know this after seeing both; `--shadow` runs are how it finds out.
