@@ -6,6 +6,14 @@ macro_rules! say {
     };
 }
 
+/// Prints to stdout. `println!` panics when the reader has left, as `head` does.
+macro_rules! out {
+    ($($part:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($part)*);
+    }};
+}
+
 mod blame;
 mod check;
 mod csharp;
@@ -682,18 +690,19 @@ fn why(args: &[String]) -> Result<ExitCode, String> {
         .ok_or(format!("{check}: nothing is on record"))?;
     let record = store.get(&last.key);
     if json {
-        println!("{:#}", result(last, record.as_ref()));
+        out!("{:#}", result(last, record.as_ref()));
         return Ok(ExitCode::SUCCESS);
     }
-    println!("{check} {}: {}", last.decision, last.status);
-    println!("  because   {}", last.reason);
+    out!("{check} {}: {}", last.decision, last.status);
+    out!("  because   {}", last.reason);
     if let Some(record) = record {
-        println!(
+        out!(
             "  evidence  {}: {}",
-            record.evidence.class, record.evidence.basis
+            record.evidence.class,
+            record.evidence.basis
         );
         for limit in &record.limits {
-            println!("  limit     {limit}");
+            out!("  limit     {limit}");
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -718,7 +727,7 @@ fn stats() -> Result<ExitCode, String> {
     let mut checks: Vec<&str> = events.iter().map(|event| event.check.as_str()).collect();
     checks.sort_unstable();
     checks.dedup();
-    println!("check\tran\treused\tunknown\tmixed\tshadow agreed\tshadow disagreed\tminutes run\tminutes avoided");
+    out!("check\tran\treused\tunknown\tmixed\tshadow agreed\tshadow disagreed\tminutes run\tminutes avoided");
     for check in checks {
         let own: Vec<&Event> = events.iter().filter(|event| event.check == check).collect();
         let count = |test: &dyn Fn(&Event) -> bool| own.iter().filter(|event| test(event)).count();
@@ -733,7 +742,7 @@ fn stats() -> Result<ExitCode, String> {
                 .collect()
         };
         let mixed: Vec<&str> = keys("pass").intersection(&keys("fail")).copied().collect();
-        println!(
+        out!(
             "{check}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}",
             count(&|event| event.decision == "ran"),
             count(&|event| event.decision == "reused"),
@@ -760,7 +769,7 @@ fn load(args: &[String]) -> Result<ExitCode, String> {
     }
     let load = load::measure(Duration::from_secs(seconds)).map_err(|e| e.to_string())?;
     if json {
-        println!("{:#}", serde_json::json!(load));
+        out!("{:#}", serde_json::json!(load));
         return Ok(ExitCode::SUCCESS);
     }
     let mut rows: Vec<(&str, &load::Use)> = load
@@ -771,12 +780,12 @@ fn load(args: &[String]) -> Result<ExitCode, String> {
     rows.sort_by(|a, b| b.1.cores.total_cmp(&a.1.cores));
     rows.push(("not in a repository", &load.elsewhere));
     let seen: f64 = rows.iter().map(|(_, used)| used.cores).sum();
-    println!(
+    out!(
         "{:.1} of {} cores in use, over {seconds} s",
         load.in_use.unwrap_or(seen),
         load.cores
     );
-    println!("cores\tworktrees\trepository\tmostly");
+    out!("cores\tworktrees\trepository\tmostly");
     for (name, used) in rows {
         let mut programs: Vec<(&String, &f64)> = used.programs.iter().collect();
         programs.sort_by(|a, b| b.1.total_cmp(a.1));
@@ -785,7 +794,7 @@ fn load(args: &[String]) -> Result<ExitCode, String> {
             .take(3)
             .map(|(name, _)| name.as_str())
             .collect();
-        println!(
+        out!(
             "{:.1}\t{}\t{name}\t{}",
             used.cores,
             used.worktrees.len(),
@@ -793,12 +802,12 @@ fn load(args: &[String]) -> Result<ExitCode, String> {
         );
     }
     match load.in_use {
-        Some(in_use) => println!(
+        Some(in_use) => out!(
             "{:.1}\t-\tunknown\tnot matched to a process",
             (in_use - seen).max(0.0)
         ),
         None => {
-            println!("The system's own count could not be read, so short processes are missing.")
+            out!("The system's own count could not be read, so short processes are missing.")
         }
     }
     Ok(ExitCode::SUCCESS)
