@@ -18,6 +18,23 @@ subprocess.run(["rustc","--test","tests.rs","-o","out/suite"],check=True)
 """
 
 
+MOVE = """
+import subprocess
+subprocess.run(["git", "branch", "-f", "author", "HEAD~1"], check=True)
+# The original request file is no longer authoritative.
+open("requests", "w").write("[]")
+"""
+LAUNCH = """
+import pathlib, subprocess, sys
+held = pathlib.Path("held")
+held.touch()
+try:
+    subprocess.run(sys.argv[1:], check=True)
+finally:
+    held.unlink()
+"""
+
+
 class BuildOnce(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -33,7 +50,7 @@ class BuildOnce(unittest.TestCase):
 }
 """)
 
-    def invoke(self, names, code, command=BUILD, pins=None, pr=None):
+    def invoke(self, names, code, command=BUILD, pins=None, pr=None, queue=None):
         requests = [dict(id=str(i), tests=[n]) for i, n in enumerate(names)]
         for item, pin in zip(requests, pins or []):
             item.update(pin)
@@ -48,6 +65,11 @@ class BuildOnce(unittest.TestCase):
                 "requests",
                 *(["--follow", "."] if pins else []),
                 *(["--open-pr", pr] if pr else []),
+                *(
+                    ["--queue", json.dumps([sys.executable, "-c", queue])]
+                    if queue
+                    else []
+                ),
                 "--",
                 sys.executable,
                 "-c",
@@ -61,6 +83,84 @@ class BuildOnce(unittest.TestCase):
         )
         self.assertEqual(p.returncode, code, p.stderr)
         return sorted(map(json.loads, p.stdout.splitlines()), key=lambda r: r["id"])
+
+    def test_queue_drops_last_preview_at_dispatch(self):
+        pin = self.branch()
+        rows = self.invoke(["isolated"], 2, pins=[pin], queue=MOVE + LAUNCH)
+        self.assertEqual(rows[0]["status"], "stale")
+        self.assertFalse((self.root / "count").exists())
+
+    def test_queue_keeps_original_review_and_releases_before_test(self):
+        pin = self.branch()
+        marker = self.root / "held"
+        with (self.root / "tests.rs").open("a") as f:
+            f.write(
+                f'#[test] fn released() {{ assert!(!std::path::Path::new(r"{marker}").exists()); }}'
+            )
+        rows = self.invoke(
+            ["isolated", "released", "broken"], 2, pins=[pin], queue=MOVE + LAUNCH
+        )
+        self.assertEqual(
+            [r["status"] for r in rows], ["stale", "observed-pass", "failed"]
+        )
+        self.assertEqual(rows[2]["failed"], ["broken"])
+        self.assertEqual((self.root / "count").read_text(), "built")
+
+    def test_queue_reads_pr_only_at_dispatch(self):
+        self.github()
+        close = """
+from pathlib import Path
+gh = Path("gh")
+gh.write_text(gh.read_text().replace("open", "closed"))
+"""
+        rows = self.invoke(
+            ["isolated"],
+            2,
+            pins=[dict(pr_head="a" * 40)],
+            pr="org/app/12",
+            queue=close + LAUNCH,
+        )
+        self.assertEqual(rows[0]["status"], "stale")
+        self.assertEqual((self.root / "reads").read_text().splitlines(), ["read"])
+        self.assertFalse((self.root / "count").exists())
+
+    def test_queue_cannot_mask_failed_compilation(self):
+        ignore_failure = "import subprocess, sys; subprocess.run(sys.argv[1:])"
+        self.assertEqual(
+            self.invoke(
+                ["isolated"],
+                2,
+                command=BUILD + "\nraise SystemExit(1)",
+                queue=ignore_failure,
+            ),
+            [],
+        )
+
+    def test_queue_no_callback_cannot_pass(self):
+        self.assertEqual(self.invoke(["isolated"], 2, queue="print('ok')"), [])
+
+    def test_queue_rechecks_empty_output(self):
+        rows = self.invoke(
+            ["isolated"],
+            2,
+            queue="""
+from pathlib import Path
+Path("out").mkdir()
+Path("out/old").touch()
+"""
+            + LAUNCH,
+        )
+        self.assertEqual(rows, [])
+        self.assertFalse((self.root / "count").exists())
+
+    def test_already_stale_skips_queue(self):
+        pin = self.branch()
+        pin["head"] = "0" * 40
+        rows = self.invoke(
+            ["isolated"], 2, pins=[pin], queue="open('queued','w').close()"
+        )
+        self.assertEqual(rows[0]["status"], "stale")
+        self.assertFalse((self.root / "queued").exists())
 
     def branch(self):
         def git(*args):

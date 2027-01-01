@@ -244,29 +244,92 @@ def check_group(args, digest, group):
     return results
 
 
-def run(args, command, items):
-    # Never let a successful no-op present an old executable as a new build.
-    if args.root.is_symlink() or (args.root.exists() and any(args.root.iterdir())):
+def require_empty(root):
+    if root.is_symlink() or (root.exists() and any(root.iterdir())):
         raise ValueError("use a fresh output directory")
-    if any("base_ref" in item for item in items):
-        args.projections = Projections(args.follow)
-    ready = []
+
+
+def partition(args, items, *, check_pr):
+    ready, rejected = [], []
     for item in items:
         if result := obsolete(args, item):
-            yield result
+            rejected.append(result)
         else:
             ready.append(item)
+    head = next((item["pr_head"] for item in ready if "pr_head" in item), None)
+    if check_pr and head and (rejection := pr_admission(args.open_pr, head)):
+        rejected.extend(
+            dict(**item, **rejection) for item in ready if "pr_head" in item
+        )
+        ready = [item for item in ready if "pr_head" not in item]
+    return ready, rejected
+
+
+def dispatch(folder, command):
+    # The queue must invoke us exactly once in the original workspace.
+    with (folder / "started").open("x"):
+        pass
+    data = json.loads((folder / "input").read_bytes())
+    if Path.cwd() != Path(data["cwd"]):
+        raise ValueError("queue changed working directory")
+    follow = Path(data["follow"]) if data["follow"] else None
+    args = argparse.Namespace(
+        root=Path(data["root"]),
+        follow=follow,
+        projections=Projections(follow),
+        open_pr=data["pr"],
+    )
+    require_empty(args.root)
+    ready, rejected = partition(args, data["items"], check_pr=True)
+    if ready:
+        subprocess.run(command, check=True, stdout=sys.stderr)
+    (folder / "finished").write_text(json.dumps(rejected))
+
+
+def queued_build(args, command, items):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        data = dict(
+            items=items,
+            cwd=str(Path.cwd()),
+            root=str(args.root),
+            follow=str(args.follow) if args.follow else None,
+            pr=args.open_pr,
+        )
+        (folder / "input").write_text(json.dumps(data))
+        subprocess.run(
+            [
+                *args.queue,
+                sys.executable,
+                Path(__file__).resolve(),
+                "--dispatch",
+                folder,
+                *command,
+            ],
+            check=True,
+            stdout=sys.stderr,
+        )
+        return json.loads((folder / "finished").read_bytes())
+
+
+def run(args, command, items):
+    require_empty(args.root)
+    if any("base_ref" in item for item in items):
+        args.projections = Projections(args.follow)
+    queue = getattr(args, "queue", None)
+    ready, rejected = partition(args, items, check_pr=not queue)
+    yield from rejected
     if not ready:
         return
-    head = next((item["pr_head"] for item in ready if "pr_head" in item), None)
-    if head and (rejection := pr_admission(args.open_pr, head)):
-        for item in ready:
-            if "pr_head" in item:
-                yield dict(**item, **rejection)
-        ready = [item for item in ready if "pr_head" not in item]
+    if queue:
+        rejected = queued_build(args, command, ready)
+        yield from rejected
+        dropped = {row["id"] for row in rejected}
+        ready = [item for item in ready if item["id"] not in dropped]
         if not ready:
             return
-    subprocess.run(command, check=True, stdout=sys.stderr)
+    else:
+        subprocess.run(command, check=True, stdout=sys.stderr)
     digest = fingerprint(args.root)
     if not (args.root / args.artifact).is_file():
         raise ValueError("build did not produce the requested executable")
@@ -305,6 +368,7 @@ def main(argv):
         "--open-pr",
         help="check OWNER/REPO/NUMBER on GitHub at dispatch for pr_head callers",
     )
+    parser.add_argument("--queue", help="trusted local launcher prefix as a JSON array")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument(
         "--timeout", type=int, default=120, help="seconds per test process"
@@ -320,6 +384,14 @@ def main(argv):
     ):
         parser.error("use a relative artifact and positive limits")
     try:
+        if args.queue is not None:
+            args.queue = json.loads(args.queue)
+            if (
+                not isinstance(args.queue, list)
+                or not args.queue
+                or not all(isinstance(word, str) and word for word in args.queue)
+            ):
+                raise ValueError("invalid queue prefix")
         items = requests(
             json.loads(args.requests.read_bytes()), args.follow, args.open_pr
         )
@@ -336,4 +408,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    if sys.argv[1:2] == ["--dispatch"]:
+        dispatch(Path(sys.argv[2]), sys.argv[3:])
+    else:
+        sys.exit(main(sys.argv[1:]))

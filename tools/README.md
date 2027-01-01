@@ -683,8 +683,8 @@ prepare this build.
 The host must refresh the local ref from its trusted source before calling
 CAT. Use the author commit, not the detached merge commit. CAT does no
 network lookups. Invoke at dispatch when a slot is available. If the
-command queues elsewhere, a change during that wait can still cost a
-build. Recheck the authoritative revision before accepting any result.
+command waits in a local build queue, use the dispatch option below.
+Recheck the authoritative revision before accepting any result.
 
 A different tip returns `stale`. An unavailable ref returns `inconclusive`.
 Neither supplies a pass. If every request drops out, CAT exits 2 without
@@ -695,6 +695,41 @@ running process or submits a replacement. The host must submit new
 inputs separately. Leave historical checks, fixed revisions and
 independent gates unpinned. A branch check cannot detect an unrefreshed
 ref, a move away and back, edits in place or changes to the merge base.
+
+### Release the build slot before running tests
+
+When a local queue controls compilation, submitting the compiler alone
+leaves a gap. A preview can expire after CAT checks the branch and before
+the compiler starts. Submitting the entire worker closes that gap but
+keeps other builds waiting through the tests.
+
+Pass the host's trusted local queue prefix as a JSON array before the
+build delimiter. For example, if your queue runs a command as
+`local-slot -- COMMAND ARG...`, use
+
+```sh
+python3 "$CAT_TOOLS/build_once.py" rust build-out suite ready.json \
+  --follow "$CHECKOUT" --queue '["local-slot","--"]' -- \
+  rustc --test lib.rs -o build-out/suite
+```
+
+The same option works with the C# build above. The launcher must run
+the supplied argument vector once, synchronously, in the same directory
+with the same private filesystem and trusted environment. It must return
+the command's exit status and release the slot on exit. No shell expansion.
+Do not nest another queue or use this for remote execution. Use only
+where the host permits tests outside the build slot. Keep the host's
+usual resource limits, compiler policy and separate test budget.
+
+CAT snapshots the requests and removes locally obsolete callers before
+queueing. The callback checks the output directory and remaining branch
+and merge pins again, makes the optional PR lookup there, and builds only
+if someone still needs the snapshot. A fixed reviewer keeps the build
+alive. A missing completion record or a failed launcher gives no build
+evidence. Testing starts after the queue returns. Keep source and output
+private and stable throughout. The host must keep followed refs fresh
+during the wait. Use the direct command when no queue is involved.
+See the [queue experiment](../docs/swarm-results.md#when-the-last-caller-leaves-the-queue).
 
 ### Skip a build when the PR closes in the queue
 
