@@ -866,3 +866,30 @@ On 29 additional Rust and C# observations, all 101 diagnostic executions
 in each arm matched again. Merge calculations fell from 87 to 29 but
 elapsed time barely changed (28.79 to 28.62 seconds). These are one-host
 source checks. No participant wait or live outcome rate was measured.
+
+## Waiting for overlapping test selections
+
+Four synchronous callers require AB, BC, CD and DA from a warm Rust
+classifier or C# analyzer bundle. Both arms use CAT's existing in-flight
+sharing and two worker slots. Sending one ready list per caller used three
+processes per trial. Sending all eight requests together used one. Both
+ran the same four tests once and delivered eight receipts. The work
+eliminated was starting extra runners and checking the bundle again.
+
+[Driver and reproduction](../bench/swarm/README.md#measure-synchronous-callers).
+Four paired trials per language on one Mac, two in each order. Compare
+sums. A fresh four-test audit outside the timed arms agreed in each language.
+
+| Language | Summed caller wait, seconds | Elapsed seconds | Reaped CPU seconds |
+| --- | ---: | ---: | ---: |
+| Rust | 0.386 → 0.302 | 0.632 → 0.565 | 0.574 → 0.479 |
+| C# | 43.127 → 28.769 | 14.972 → 8.175 | 20.411 → 7.623 |
+
+Wait fell 21.7% for Rust and 33.3% for C#. An earlier four-pair pilot
+with the same selections saw 45.8% and 38.9%. With only two callers
+requiring ABC and BCD, wait fell 14.8% for Rust and rose 0.05% for C#.
+Host load varied. Rust did not consistently reach 30%. One initial C#
+setup failed because VSTest could not open its local socket. No failed
+selection earned credit. These are controlled waits with no other work
+available to the callers. No live agent idle time, duplicate test CPU
+savings or increase in accepted outcomes per hour follows.
