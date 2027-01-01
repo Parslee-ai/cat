@@ -79,6 +79,9 @@ jobs:
           grep -q reused "$RUNNER_TEMP/out"
           cat-tool stats
           cat-tool load 2
+      - name: Count concurrent compiles and require the combined failure and repair
+        if: runner.os == 'Linux'
+        run: python3 bench/swarm/paired_checks.py --smoke "$RUNNER_TEMP/cat/bin/cat-tool" "$RUNNER_TEMP/paired-checks"
       - name: Record the checkout used for this build
         run: |
           python3 - <<'PYTHON'

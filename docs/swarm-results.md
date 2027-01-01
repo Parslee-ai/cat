@@ -598,3 +598,57 @@ Run with rustc and the .NET 10 SDK from the repository root.
 cargo build --locked
 CAT_TEST_BINARY="$PWD/target/debug/cat-tool" python3 -m unittest discover -s bench/swarm -p test_outputs.py
 ```
+
+## When does one fewer compile shorten the whole job?
+
+A handoff benefited more than simultaneous starts. The second checkout
+in a handoff spent 45% less time in CAT for Rust (1.522 to 0.836 seconds)
+and 47% less for C# (4.458 to 2.377). Including **both** participants and
+the required failure and repair, the reductions were 17% and 16%.
+
+These are totals in seconds across four matched pairs per row on one Mac
+with rustc 1.97.0 and .NET SDK 10.0.302, using a local rustc build of CAT
+1093169. Each cell goes from separate warm stores to one shared warm store.
+
+| Arrival | Language | Sum of participant times | Child CPU through repair | Wall through repair |
+| --- | --- | ---: | ---: | ---: |
+| Concurrent | Rust | 3.315 → 3.331 | 2.893 → 2.509 | 2.152 → 2.149 |
+| Concurrent | C# | 10.051 → 9.361 | 12.315 → 10.298 | 8.537 → 8.289 |
+| Handoff | Rust | 3.013 → 2.391 | 2.835 → 2.290 | 3.476 → 2.882 |
+| Handoff | C# | 8.913 → 6.932 | 12.121 → 10.026 | 12.323 → 10.354 |
+
+Each participant runs one check at a time. Both see the same edited
+library, a separate unchanged library and a different change to a third
+library. Sharing eliminated four of sixteen individual compiler calls in
+every row. Both arms also paid for eight direct compiler calls per row.
+The new caller and signature passed separately, failed together with
+E0061 or CS7036, then passed together with the argument supplied. The
+fixture supplies the repair immediately. It measures neither author time
+nor early detection. The common library is independent of the conflict.
+
+Concurrent results were noisy. An exploratory run before clearing generated
+outputs between arms took 2.327 → 2.655 seconds for Rust and 9.329 → 8.969
+for C# through repair. Count the removed calls. There is no reliable
+concurrent wall time gain here. A duplicate that runs in parallel may cost
+CPU without delaying the last finisher. Keep simultaneous arrivals separate
+from handoffs in live trials. Neither establishes accepted outcomes per hour.
+
+### Reproduce the paired checks
+
+On a POSIX machine with Python 3.11+, Git, Rust and the .NET 10 SDK, use
+a fresh destination outside the repository.
+
+```sh
+cargo build --locked --release
+results=$(mktemp -d)
+python3 bench/swarm/paired_checks.py target/release/cat-tool "$results/reports" > "$results/rows.jsonl"
+```
+
+Trial zero keeps the common library warm and requires two distinct compiles
+in both arms. Exclude it from the table. Sum trials 1–4 by mode, language
+and arm. Arm order alternates. Divide `ms` by 1000 for participant seconds.
+`wall` and `cpu` cover both check processes. `total` and `totalcpu` include
+assembly, combined failure and repair. CPU counts child processes only.
+Use the reports ending in `b.json` for second-checkout times. The Linux CI
+smoke run checks identities, physical calls and diagnostics in one concurrent
+pair per language. Timing is never a pass condition.
