@@ -320,6 +320,15 @@ evidence** about the skipped checks. All available controls happened to
 pass in the reference runs. If one fails, the default can instead report
 inconclusive controls. Keep the default for independent checks and audits.
 
+**Six Rust tips were explicitly marked as disposable test trees.** A
+post-run review of commit subjects found that they accounted for all three
+group conflicts. Removing every pair containing one leaves zero such
+conflicts among 55 Rust pairs. In the remaining selected replay, the only
+work saved came from individual conflicts with main. Rust dropped from
+32 to 20 checks across 11 groups (20.61 to 15.37 seconds). C# dropped
+from 14 to 12 across four groups (4.16 to 3.73 seconds). These are
+tracking refs. We did not establish that they were open for landing.
+
 This selected replay overrepresents conflicts. Branches may already be
 abandoned. One comparison per pair on a busy host cannot establish live
 frequency, compiler savings, blocked time or accepted throughput.
