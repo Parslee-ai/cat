@@ -43,7 +43,7 @@ def demand(proc, bundle, names, wave, reuse):
     return time.monotonic() - start, finished
 
 
-def trial(args, reuse):
+def trial(args, reuse, pinned=False):
     cmd = [
         sys.executable,
         str(WORKER),
@@ -57,12 +57,21 @@ def trial(args, reuse):
     ]
     if reuse:
         cmd.append("--reuse-passes")
+    if args.cases:
+        cmd.extend(["--cases", args.cases])
+    if pinned:
+        cmd.extend(["--expected-bundle", args.compare_pin])
     before = cpu()
     start = time.monotonic()
     with subprocess.Popen(
         cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as proc:
-        bundle = json.loads(proc.stdout.readline())["bundle"]
+        ready = json.loads(proc.stdout.readline())
+        bundle = ready["bundle"]
+        if ready.get("expected_only", False) != pinned or (
+            args.compare_pin and bundle != args.compare_pin
+        ):
+            raise ValueError("unexpected build or routing mode")
         first, runs = demand(proc, bundle, args.names, 0, False)
         late, more = demand(proc, bundle, args.names, 1, reuse)
         proc.stdin.close()
@@ -71,6 +80,7 @@ def trial(args, reuse):
     return dict(
         language=args.language,
         reuse=reuse,
+        pinned=pinned,
         bundle=bundle,
         runs=runs + more,
         names=len(args.names),
@@ -88,6 +98,11 @@ if __name__ == "__main__":
     p.add_argument("artifact")
     p.add_argument("names", nargs="+")
     p.add_argument("--pairs", type=int, default=6)
+    p.add_argument("--cases", help="reviewed C# case inventory relative to root")
+    p.add_argument(
+        "--compare-pin",
+        help="compare startup scans with an existing bundle digest, with reuse in both arms",
+    )
     args = p.parse_args()
     if (
         args.pairs < 1
@@ -97,8 +112,11 @@ if __name__ == "__main__":
         p.error("use positive pairs and 1 to 64 distinct names")
     bundle = None
     for pair in range(args.pairs):
-        for reuse in (False, True) if pair % 2 == 0 else (True, False):
-            result = trial(args, reuse)
+        for candidate in (False, True) if pair % 2 == 0 else (True, False):
+            if args.compare_pin is None:
+                result = trial(args, candidate)
+            else:
+                result = trial(args, True, pinned=candidate)
             if bundle is not None and bundle != result["bundle"]:
                 raise ValueError("different bundles")
             bundle = result["bundle"]

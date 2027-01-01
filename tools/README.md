@@ -125,6 +125,19 @@ per unique request ID. For example, replace BUNDLE with the digest.
 {"id":"one","withdraw":true}
 ```
 
+If a trusted host already has the digest for this build from a previous
+worker, it can supply `--expected-bundle HEX` to avoid a full read at startup.
+The initial `ready` message then has `"expected_only": true`. It echoes the
+requested identity for routing. It says nothing about the files on disk.
+The worker hashes the full bundle before running a test and at completion.
+A mismatch returns `stale`. Reuse still requires its own fresh check.
+This option never transfers a test result between workers.
+
+Keep the same language, artifact path, runtime and configuration. Without
+`--cases` the digest identifies the directory contents and modes only.
+Never use a digest alone to choose an executable or to grant trust. If the
+host needs to compute the digest just to use this option, omit it.
+
 For C# methods with stable data rows, put a [reviewed case
 inventory](../README.md#reuse-completed-c-test-groups-on-a-retry) inside
 the immutable bundle and start the worker with

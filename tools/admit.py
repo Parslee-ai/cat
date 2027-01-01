@@ -236,7 +236,9 @@ def available(events, limit):
 
 def serve(args):
     started = time.monotonic()
-    bundle = bundle_key(args)
+    # When the caller already knows the build, verify() still reads the
+    # entire bundle immediately before execution and again at completion.
+    bundle = args.expected_bundle or bundle_key(args)
     events = queue.Queue()
 
     def emit(**fields):
@@ -265,7 +267,11 @@ def serve(args):
 
     threading.Thread(target=read, daemon=True).start()
     emit(
-        status="ready", bundle=bundle, metered=args.meter, independent=args.independent
+        status="ready",
+        bundle=bundle,
+        metered=args.meter,
+        independent=args.independent,
+        **({"expected_only": True} if args.expected_bundle else {}),
     )
     ended = False
     if args.meter:
@@ -328,7 +334,15 @@ if __name__ == "__main__":
         action="store_true",
         help="reuse an identical passing group in this immutable session after rechecking inputs",
     )
+    p.add_argument(
+        "--expected-bundle",
+        help="use a known bundle digest for routing, verify before running any test",
+    )
     args = p.parse_args()
+    if args.expected_bundle is not None and not re.fullmatch(
+        r"[0-9a-f]{64}", args.expected_bundle
+    ):
+        p.error("expected a lowercase SHA-256 bundle digest")
     if args.independent and args.reuse_passes:
         p.error("independent requests require fresh executions")
     if args.independent and args.limit != 1:

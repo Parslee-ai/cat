@@ -177,6 +177,48 @@ The driver checks each ID, test, run number and reuse marker. These
 deliberately repeated requests measure the benefit when demand overlaps.
 They cannot estimate how often that happens. Keep a fresh independent gate.
 
+## When the host already knows the requested build
+
+An observed timeout and retry repeated a group of 55 C# cases across 54
+methods. Both test reports agreed on the IDs, labels and outcomes. A replay
+on a later fixed build checked that group against the source and a reviewed
+inventory. An identical request followed completion. The test bundle was
+about 1 GiB. All measurements start after the build and case review.
+
+[Six rounds](swarm-pin.csv) used every order of the following three modes.
+Each mode answered 660 case requests across the six rounds. Each direct
+round used two sequential invocations of `tools/exact.py` with the same
+reviewed inventory. Each shared round used a new worker, one slot, a
+54-method limit and `--reuse-passes`. The pinned worker also received
+`--expected-bundle` from an earlier verified run.
+
+| Mode | Cases executed | Elapsed | Child CPU | Second request wait |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 660 | 73.04 s | 89.12 s | 36.44 s |
+| Shared | 330 | 52.53 s | 60.04 s | 4.09 s |
+| Shared with known digest | 330 | 48.39 s | 55.87 s | 4.15 s |
+
+Sharing removed the repeat execution. Supplying the digest removed one
+more full read per worker. Compared with ordinary sharing, elapsed fell
+7.9% and CPU fell 6.9%, each lower in five rounds. The second request
+still required validation. Its wait did not improve with pinning. On a
+small Rust libtest bundle, six pairs took 0.562 versus 0.555 seconds in
+total and CPU increased by 0.004 seconds. Keep the ordinary startup path
+when the host would have to read the bundle just to compute the digest.
+
+To isolate the startup difference on another reviewed build, supply
+the previously verified worker digest and two exact method names.
+
+```sh
+python3 bench/swarm/late.py csharp /path/to/release Tests.dll T.A.One T.A.Two --cases cases.json --compare-pin "$BUNDLE_DIGEST"
+```
+
+Both arms verify inputs before and after execution and before returning a
+late pass. When one case ID changed with file size and timestamp preserved,
+all 54 methods returned stale under the old digest. The replay measured
+only verification, excluding preparation, agent work and independent gates.
+Historical agreement alone cannot authorize reuse.
+
 ## What would establish higher productivity?
 
 Use the [pilot criteria](swarm.md#goal) separately for Rust and C#. Compare
