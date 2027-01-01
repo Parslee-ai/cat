@@ -61,6 +61,41 @@ may have empty `cases`. The final ref check still applies. Changes between
 samples can escape observation. Full commit IDs stay pinned. CAT does not
 fetch remote updates or control queues inside your check command.
 
+## When another change lands first
+
+A branch that passed by itself can break against newer main even after
+every other PR has closed. Start with one or more branches and opt in to
+following the base.
+
+```sh
+python3 tools/integrate.py --repo /path/to/project --base origin/main \
+  --head topic --follow-base --watch 15 -- /absolute/path/to/trusted-check
+```
+
+CAT keeps watching the supplied refs. It omits a tip only when the base
+already contains that commit. A squash can leave the original tip outside
+the history. If a branch was deleted or squashed, restart with the surviving
+refs after verifying what landed. Missing refs still withdraw the report.
+
+* With two or more pending tips the usual batch checks apply.
+* With one diverging tip, CAT checks the common ancestor, main, the topic,
+  and their proposed merge. A combined failure must repeat. Multiple best
+  common ancestors give an inconclusive result.
+* With no pending tip or a single tip already based on main, CAT issues
+  `no-interaction-to-check` (exit 2), clears prior controls and starts zero
+  checks. Withdraw any previous warning. This gives no evidence of a pass.
+
+`tracked` gives the original pinned revisions in `refs` order. Use `heads`
+for case positions. When checking a divergence, `base` is the common
+ancestor, `heads` lists main then the topic, and `landing_base` is the
+main commit required as first parent by the landing audit. A change to
+any original ref invalidates the calculation.
+
+The default is fresh controls. With explicitly enabled control reuse, a
+fast-forward to one of two previously checked tips can leave all three
+controls unchanged. The combination still runs. A failure forces fresh
+controls before CAT attributes an interaction.
+
 ## Consuming the stream
 
 Each line replaces the prior observation for this invocation. `refs` lists

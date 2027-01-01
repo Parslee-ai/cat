@@ -49,7 +49,20 @@ def audit(source, report, landing, command, timeout=120):
         predicted_tree=whole["tree"],
         expected=expected,
     )
-    if tree != whole["tree"] or base != report["base"]:
+    expected_base = report["base"]
+    if "landing_base" in report:
+        # The fork was a control. The first parent must be the observed main.
+        if (
+            len(heads) != 2
+            or report["landing_base"] != heads[0]
+            or report["tracked"][0] != heads[0]
+            or heads[1] not in report["tracked"][1:]
+            or git(source, "merge-base", "--all", *heads).stdout.splitlines()
+            != [report["base"]]
+        ):
+            raise ValueError("inconsistent divergence controls")
+        expected_base = heads[0]
+    if tree != whole["tree"] or base != expected_base:
         return dict(result, status="changed")
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
