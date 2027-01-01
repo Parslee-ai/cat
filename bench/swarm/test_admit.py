@@ -40,6 +40,7 @@ class AdmissionTests(unittest.TestCase):
         output = io.StringIO()
         args = SimpleNamespace(
             reuse_passes=False,
+            expected_bundle=None,
             cases=None,
             root=None,
             limit=4,
@@ -68,6 +69,51 @@ class AdmissionTests(unittest.TestCase):
             ],
             [("3", "withdrawn")] + [(i, "observed-pass") for i in "01245"],
         )
+
+    def test_pinned_build_skips_only_the_startup_scan(self):
+        import io
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dependency = root / "dep"
+            dependency.write_text("one")
+            bundle = fingerprint(root)
+            args = SimpleNamespace(
+                expected_bundle=bundle,
+                root=root,
+                independent=False,
+                meter=False,
+                jobs=1,
+                cases=None,
+                artifact=Path("suite"),
+                language="rust",
+                timeout=10,
+                limit=1,
+                reuse_passes=True,
+            )
+            request = json.dumps(dict(id="id", test="a", bundle=bundle))
+            for contents, at_end, scans, executions, status in (
+                ("one", "one", 2, 1, "observed-pass"),
+                ("one", "two", 2, 1, "stale"),
+                ("two", "two", 1, 0, "stale"),
+            ):
+                dependency.write_text(contents)
+                with (
+                    patch("sys.stdin", io.StringIO(request + "\n")),
+                    patch("sys.stdout", io.StringIO()) as output,
+                    patch("admit.fingerprint", wraps=fingerprint) as scan,
+                    patch(
+                        "admit.execute",
+                        side_effect=lambda *_: dependency.write_text(at_end),
+                    ) as run,
+                ):
+                    serve(args)
+                events = list(map(json.loads, output.getvalue().splitlines()))
+                self.assertTrue(events[0]["expected_only"])
+                self.assertEqual(events[-1]["status"], status)
+                self.assertEqual(scan.call_count, scans)
+                self.assertEqual(run.call_count, executions)
 
     def test_waiting_lines_share_one_run_without_waiting_for_more(self):
         events = queue.Queue()
@@ -189,23 +235,28 @@ class AdmissionTests(unittest.TestCase):
             subprocess.run(
                 ["rustc", "--test", source, "-o", root / "suite"], check=True
             )
-            rows = subprocess.check_output(
-                [
-                    sys.executable,
-                    str(Path(__file__).with_name("late.py")),
-                    "rust",
-                    folder,
-                    "suite",
-                    "first",
-                    "second",
-                    "--pairs",
-                    "1",
-                ],
-                timeout=60,
-                text=True,
-            )
+            cmd = [
+                sys.executable,
+                str(Path(__file__).with_name("late.py")),
+                "rust",
+                folder,
+                "suite",
+                "first",
+                "second",
+                "--pairs",
+                "1",
+            ]
+            rows = subprocess.check_output(cmd, timeout=60, text=True)
             self.assertEqual(
                 [json.loads(line)["runs"] for line in rows.splitlines()], [2, 1]
+            )
+
+            rows = subprocess.check_output(
+                [*cmd, "--compare-pin", fingerprint(root)], timeout=60, text=True
+            )
+            self.assertEqual(
+                [(r["runs"], r["pinned"]) for r in map(json.loads, rows.splitlines())],
+                [(1, False), (1, True)],
             )
 
     def test_only_a_complete_repeat_can_reuse_one_run(self):
