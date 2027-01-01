@@ -166,6 +166,23 @@ def measured(args, bundle, names, started):
     )
 
 
+def available(events, limit):
+    # Block only for the first event. Bound the drain even under a steady
+    # stream, and handle completions before accepting any later subscribers.
+    kind, value = events.get()
+    yield kind, value
+    if limit == 1:
+        return
+    for _ in range(63):
+        if kind != "request" or isinstance(value, dict) and "ready" in value:
+            return
+        try:
+            kind, value = events.get_nowait()
+        except queue.Empty:
+            return
+        yield kind, value
+
+
 def serve(args):
     started = time.monotonic()
     bundle = fingerprint(args.root)
@@ -205,20 +222,20 @@ def serve(args):
         executor = ThreadPoolExecutor(max_workers=args.jobs)
     with executor as pool:
         while not ended or state.running or state.pending:
-            kind, value = events.get()
-            if kind == "end":
-                ended = True
-            elif kind == "request":
-                state.request(value)
-            else:
-                run, future = value
-                if future.exception():
-                    state.finish(run, "stale")
-                elif args.meter:
-                    status, metrics = future.result()
-                    state.finish(run, status, **metrics)
+            for kind, value in available(events, args.limit):
+                if kind == "end":
+                    ended = True
+                elif kind == "request":
+                    state.request(value)
                 else:
-                    state.finish(run, future.result())
+                    run, future = value
+                    if future.exception():
+                        state.finish(run, "stale")
+                    elif args.meter:
+                        status, metrics = future.result()
+                        state.finish(run, status, **metrics)
+                    else:
+                        state.finish(run, future.result())
             while state.pending and len(state.running) < args.jobs:
                 run, names = state.start()
                 if args.meter:
