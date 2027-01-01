@@ -79,6 +79,47 @@ print('PASS')""")
         self.assertEqual(result["reproducing_heads"], result["heads"])
         self.assertEqual([x["result"] for x in result["cases"][5:]], ["pass"] * 3)
 
+    def test_only_combination_needs_a_merge_after_a_fast_forward(self):
+        for base, heads, follow in [
+            ("base", self.heads[:2], False),
+            (self.heads[0], [self.heads[1]], True),
+        ]:
+            with self.subTest(base=base), patch("replay.git", wraps=git) as calls:
+                report = batch(
+                    self.root,
+                    base,
+                    heads,
+                    [sys.executable, "-c", "print('PASS')"],
+                    follow_base=follow,
+                    objects=True,
+                )
+                self.assertEqual(report["result"], "pass")
+                self.assertEqual(len(report["cases"]), 4)
+                self.assertTrue(all(len(c["runs"]) == 1 for c in report["cases"]))
+                for head, case in zip(report["heads"], report["cases"][1:3]):
+                    expected = git(
+                        self.root, "rev-parse", head + "^{tree}"
+                    ).stdout.strip()
+                    self.assertEqual(case["tree"], expected)
+                merges = [c for c in calls.call_args_list if c.args[1] == "merge-tree"]
+                self.assertEqual(len(merges), 1)
+
+    def test_diverging_controls_still_merge_the_new_base(self):
+        with patch("replay.git", wraps=git) as calls:
+            report = batch(
+                self.root,
+                self.heads[2],
+                self.heads[:2],
+                [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; assert Path('other.rs').read_text(); print('PASS')",
+                ],
+            )
+        self.assertEqual(report["result"], "pass")
+        merges = [c for c in calls.call_args_list if c.args[1] == "merge-tree"]
+        self.assertEqual(len(merges), 3)
+
     def test_controls_include_latest_base(self):
         git(self.root, "checkout", "--detach", "base")
         (self.root / "marker").write_text("new main")
