@@ -247,13 +247,13 @@ fn watch(name: Option<&String>, command: &[String]) -> io::Result<ExitCode> {
     std::fs::remove_dir_all(&folder)?;
     let (code, seen) = result?;
     match name {
-        Some(name) => print!("{}", seen.entry(&top, name, command)?),
+        Some(name) => out!("{}", seen.entry(&top, name, command)?.trim_end()),
         None => {
             for path in &seen.files {
-                println!("{path}");
+                out!("{path}");
             }
             for path in &seen.folders {
-                println!("{path}/");
+                out!("{path}/");
             }
             if !seen.git.is_empty() {
                 eprintln!(

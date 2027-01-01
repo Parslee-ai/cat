@@ -114,7 +114,7 @@ pub fn command(args: &[String]) -> Result<ExitCode, String> {
     }
     if list {
         for (name, check) in &checks {
-            println!("{name}\t{}", check.run);
+            out!("{name}\t{}", check.run);
         }
         return Ok(ExitCode::SUCCESS);
     }
