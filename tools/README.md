@@ -656,6 +656,45 @@ inputs separately. Leave historical checks, fixed revisions and
 independent gates unpinned. A branch check cannot detect an unrefreshed
 ref, a move away and back, edits in place or changes to the merge base.
 
+### Recheck the merge when a build slot opens
+
+An unchanged author branch can have a different integrated result after
+other changes land. If the caller needs only the current merge, add
+`base_ref` and `tree` to its branch pin. Use the full Git **tree** ID of
+the frozen merge supplied to the build. For example, substitute the
+author commit and expected tree in this request.
+
+```json
+[
+  {
+    "id": "integration",
+    "tests": ["parsing"],
+    "ref": "refs/remotes/origin/topic",
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "base_ref": "refs/remotes/origin/main",
+    "tree": "abcdef0123456789abcdef0123456789abcdef01"
+  }
+]
+```
+
+Use the same `--follow` checkout and refresh both refs. CAT runs Git's
+default two-head merge in a temporary repository borrowing local objects.
+It shares each immutable base and author calculation within the batch.
+It rereads both refs at each check, including before delivering a pass.
+A base advance that leaves the tree identical keeps the request eligible.
+A different tree returns `stale` with the projected ID. A conflict returns
+`merge-conflict`. An unavailable calculation or movement during the
+calculation returns `inconclusive`. All three require exit 2. The temporary
+tree is discarded. The host prepares any replacement batch separately.
+
+Use this only for advisory work defined by tree contents with the same
+Git merge semantics. Keep checks tied to a specific commit or merge
+history separate. Run outside Git environment overrides. The host must
+verify the actual build inputs and refresh both refs again at acceptance.
+This check cannot observe changes outside Git, prove the working directory
+matches the tree, or replace any independent gate. A caller without pins
+still requests the original build even when a peer has moved.
+
 ## Find repeated C# work before a scoped sweep
 
 Use `scope.py` on one ordered list of VSTest filters against the same

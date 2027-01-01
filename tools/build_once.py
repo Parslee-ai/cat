@@ -3,6 +3,8 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import os
+import threading
 from pathlib import Path
 import re
 import shutil
@@ -13,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 from admit import fingerprint
 import exact
+from replay import borrow_objects
 
 
 def requests(data, follow=None):
@@ -22,18 +25,25 @@ def requests(data, follow=None):
     for item in data:
         if not isinstance(item, dict):
             raise ValueError("expected a request")
-        if follow is not None and set(item) == {"id", "tests", "ref", "head"}:
-            if (
-                not isinstance(item["ref"], str)
-                or not re.fullmatch(
-                    r"refs/(?:heads|remotes)/[A-Za-z0-9._/-]+", item["ref"]
-                )
-                or not isinstance(item["head"], str)
-                or not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", item["head"])
-            ):
-                raise ValueError("expected a full branch ref and object ID")
-        elif set(item) != {"id", "tests"}:
+        extra = set(item) - {"id", "tests"}
+        if not {"id", "tests"} <= set(item):
             raise ValueError("expected id and tests")
+        if extra and (
+            follow is None
+            or extra not in ({"ref", "head"}, {"ref", "head", "base_ref", "tree"})
+        ):
+            raise ValueError("expected id and tests with optional branch pins")
+        for field in extra:
+            value = item[field]
+            pattern = (
+                r"refs/(?:heads|remotes)/[A-Za-z0-9._/-]+"
+                if field in ("ref", "base_ref")
+                else r"[a-f0-9]{40}(?:[a-f0-9]{24})?"
+            )
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise ValueError("expected a full branch ref or object ID")
+        if "tree" in extra and len(item["tree"]) != len(item["head"]):
+            raise ValueError("mixed object formats")
         key, names = item["id"], item["tests"]
         if (
             not isinstance(key, str)
@@ -45,35 +55,94 @@ def requests(data, follow=None):
         ):
             raise ValueError("need unique request IDs and exact test names")
         seen.add(key)
+    if len({item["tree"] for item in data if "tree" in item}) > 1:
+        raise ValueError("one build requires one expected tree")
     return data
 
 
+class Projections:
+    """Share only the Git calculation for immutable commits in this batch."""
+
+    def __init__(self, source):
+        self.source = source
+        self.trees = {}
+        self.lock = threading.Lock()
+
+    def tree(self, base, head):
+        with self.lock:
+            if (base, head) not in self.trees:
+                if any(
+                    name in os.environ
+                    for name in (
+                        "GIT_DIR",
+                        "GIT_COMMON_DIR",
+                        "GIT_WORK_TREE",
+                        "GIT_OBJECT_DIRECTORY",
+                        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                        "GIT_INDEX_FILE",
+                    )
+                ):
+                    raise ValueError("use a clean Git environment")
+                with tempfile.TemporaryDirectory() as folder:
+                    repo = Path(folder) / "scratch"
+                    borrow_objects(repo, self.source.resolve())
+                    result = subprocess.run(
+                        ["git", "-C", repo, "merge-tree", "--write-tree", base, head],
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    if result.returncode not in (0, 1):
+                        raise ValueError("cannot project merge")
+                    oid = result.stdout.partition(b"\n")[0].decode("ascii")
+                    if len(oid) != len(head) or not re.fullmatch("[0-9a-f]+", oid):
+                        raise ValueError("missing merge tree")
+                    self.trees[base, head] = oid if result.returncode == 0 else None
+            return self.trees[base, head]
+
+
+def tips(root, item):
+    refs = [item["ref"]]
+    if "base_ref" in item:
+        refs.append(item["base_ref"])
+    ids = subprocess.check_output(
+        [
+            "git",
+            "--git-dir",
+            str(root / ".git"),
+            "show-ref",
+            "--verify",
+            "--hash",
+            *refs,
+        ],
+        text=True,
+        stderr=subprocess.PIPE,
+        timeout=5,
+    ).splitlines()
+    if len(ids) != len(refs) or any(
+        len(oid) != len(item["head"]) or not re.fullmatch("[a-f0-9]+", oid)
+        for oid in ids
+    ):
+        raise ValueError("unavailable branch")
+    return ids
+
+
 def obsolete(args, item):
-    # The producer may be a permanent merge snapshot. Only a consumer
-    # explicitly following a branch can lose interest when that branch moves.
     if "ref" not in item:
         return None
     try:
-        current = subprocess.check_output(
-            [
-                "git",
-                "--git-dir",
-                str(args.follow / ".git"),
-                "show-ref",
-                "--verify",
-                "--hash",
-                item["ref"],
-            ],
-            text=True,
-            stderr=subprocess.PIPE,
-            timeout=5,
-        ).strip()
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+        ids = tips(args.follow, item)
+        if ids[0] != item["head"]:
+            return dict(**item, status="stale", current=ids[0])
+        if "base_ref" in item:
+            projected = args.projections.tree(ids[1], ids[0])
+            if tips(args.follow, item) != ids:
+                return dict(**item, status="inconclusive")
+            if projected is None:
+                return dict(**item, status="merge-conflict", base=ids[1])
+            if projected != item["tree"]:
+                return dict(**item, status="stale", base=ids[1], projected=projected)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return dict(**item, status="inconclusive")
-    if len(current) != len(item["head"]) or not re.fullmatch("[a-f0-9]+", current):
-        return dict(**item, status="inconclusive")
-    if current != item["head"]:
-        return dict(**item, status="stale", current=current)
     return None
 
 
@@ -106,6 +175,8 @@ def run(args, command, items):
     # Never let a successful no-op present an old executable as a new build.
     if args.root.is_symlink() or (args.root.exists() and any(args.root.iterdir())):
         raise ValueError("use a fresh output directory")
+    if any("base_ref" in item for item in items):
+        args.projections = Projections(args.follow)
     ready = []
     for item in items:
         if result := obsolete(args, item):

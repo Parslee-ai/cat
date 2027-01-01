@@ -83,6 +83,134 @@ class BuildOnce(unittest.TestCase):
         git("checkout", "--detach", "-q")
         return dict(ref="refs/heads/author", head=git("rev-parse", "HEAD"))
 
+    def integration(self):
+        self.branch()
+
+        def git(*args):
+            return subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                ],
+                cwd=self.root,
+                text=True,
+            ).strip()
+
+        git("branch", "target", "HEAD")
+        git("branch", "same", "HEAD^")
+
+        def commit(file, value, name):
+            git("checkout", "--detach", "-q", "target")
+            (self.root / file).write_text(value)
+            git("add", file)
+            git("commit", "-qm", name)
+            git("branch", "-f", name, "HEAD")
+
+        commit("api", "original", "author")
+        commit("api", "conflict", "collision")
+        commit("other", "new", "changed")
+        git("checkout", "--detach", "-q", "author")
+        return dict(
+            ref="refs/heads/author",
+            head=git("rev-parse", "author"),
+            base_ref="refs/heads/target",
+            tree=git("rev-parse", "author^{tree}"),
+        )
+
+    def test_skip_changed_tree_and_conflict_before_compiling(self):
+        pin = self.integration()
+        pins = [
+            dict(pin, base_ref="refs/heads/" + s)
+            for s in ("changed", "collision", "missing")
+        ]
+        rows = self.invoke(["isolated"] * 3, 2, pins=pins)
+        self.assertEqual(
+            [r["status"] for r in rows], ["stale", "merge-conflict", "inconclusive"]
+        )
+        self.assertNotEqual(rows[0]["projected"], pin["tree"])
+        self.assertNotIn("projected", rows[1])
+        self.assertFalse((self.root / "count").exists())
+        for field in ("tree", "base_ref"):
+            bad = dict(pin)
+            del bad[field]
+            self.assertEqual(self.invoke(["isolated"], 2, pins=[bad]), [])
+        self.assertFalse((self.root / "count").exists())
+
+    def test_do_not_build_two_different_trees_as_one(self):
+        pin = self.integration()
+        rows = self.invoke(
+            ["isolated", "isolated"],
+            2,
+            pins=[pin, dict(pin, tree="0" * len(pin["tree"]))],
+        )
+        self.assertEqual(rows, [])
+        self.assertFalse((self.root / "count").exists())
+
+    def test_share_merge_calculation_but_recheck_refs(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+
+        sys.path.insert(0, str(TOOL.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import build_once
+
+        pin = self.integration()
+        args = SimpleNamespace(
+            follow=self.root, projections=build_once.Projections(self.root)
+        )
+        with patch.object(
+            build_once, "borrow_objects", wraps=build_once.borrow_objects
+        ) as scratch:
+            for _ in range(3):
+                self.assertIsNone(build_once.obsolete(args, pin))
+            self.assertEqual(scratch.call_count, 1)
+        ids = build_once.tips(self.root, pin)
+        with patch.object(build_once, "tips", side_effect=[ids, ids[::-1]]):
+            self.assertEqual(build_once.obsolete(args, pin)["status"], "inconclusive")
+
+    def test_moving_base_with_same_tree_and_fixed_reviewer(self):
+        pin = self.integration()
+        cmd = BUILD + 'subprocess.run(["git","branch","-f","target","same"],check=True)'
+        rows = self.invoke(
+            ["isolated", "broken", "isolated"],
+            2,
+            cmd,
+            [pin, dict(pin, base_ref="refs/heads/collision"), {}],
+        )
+        self.assertEqual(
+            [r["status"] for r in rows],
+            ["observed-pass", "merge-conflict", "observed-pass"],
+        )
+        self.assertEqual((self.root / "count").read_text(), "built")
+
+    def test_changed_merge_after_build_does_not_consume_a_test_slot(self):
+        pin = self.integration()
+        cmd = (
+            BUILD
+            + 'subprocess.run(["git","branch","-f","target","changed"],check=True)'
+        )
+        rows = self.invoke(["broken", "isolated"], 2, cmd, [pin, {}])
+        self.assertEqual([r["status"] for r in rows], ["stale", "observed-pass"])
+
+    def test_merge_changes_during_execution(self):
+        pin = self.integration()
+        (self.root / "tests.rs").write_text(
+            '#[test] fn move_base() { assert!(std::process::Command::new("git")'
+            '.args(["-C", '
+            + json.dumps(str(self.root))
+            + ', "branch","-f","target","collision"])'
+            ".status().unwrap().success()); }"
+        )
+        rows = self.invoke(["move_base"], 2, pins=[pin])
+        self.assertEqual(rows[0]["status"], "merge-conflict")
+        self.assertIn("bundle", rows[0])
+
     def test_detached_producer_skips_obsolete_build(self):
         pin = self.branch()
         subprocess.run(
