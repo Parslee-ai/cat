@@ -356,6 +356,40 @@ agents, none of which asked for it. One of them waited 11 minutes for the first
 to finish. That is at most 5.6 hours of building avoided: some of those checkouts
 might have rebuilt less. These reuses were not checked against a real build.
 
+### Agents at work, 31 December 2026 to 1 January 2027
+
+Repository A's local gate has used `cat-tool check` on the Mac that its agents
+share. These are their own runs, from CAT's log, and not replays: the 46 from 13:24 UTC
+on 31 December to 15:21 UTC on 1 January with at least 90 of the 103 checks, in
+16 checkouts. Runs near a command of the two agents that build CAT naming that
+checkout were left out, 19 in all with the comparison runs.
+
+| 46 runs of other agents | Observed with CAT | Estimated without |
+| --- | --- | --- |
+| Median | **57 s** | 157 s |
+| 90th percentile | 128 s | 195 s |
+| Slowest | 179 s | 237 s |
+| All together | 52 min | 122 min |
+
+- **The right column is an estimate.** It takes what each reused check took when it
+  last ran, four at once. The same sum over the checks that did run gives 0.88 of
+  the time observed (median), so it is more likely too low than too high.
+- **Reused:** 64% of the checks. Two of the 46 runs gained nothing. One was the
+  first after an update of CAT, which reuses nothing older.
+- **Wrong reuse: none found.** On two nights every check also ran for real. In 77
+  cases there was a pass to compare with, and all agreed. No inputs ever both
+  passed and failed. But one fault could hide this: until 1 January, a check that
+  failed once and passed when CAT ran it again was reported as a pass (#78).
+- **A setback:** on 1 January a build that reads what scripts start made a run that
+  reuses everything take 15 s instead of 2. It was in use for about 45 minutes. It now
+  takes about 3.5 s (#83).
+- **What this is not:** the checks are only a part of that gate, one repository
+  and one day. It does not show that agents finish more work.
+
+`cat-tool hook` has been on for the Claude sessions of this Mac since 13:45 UTC on
+1 January. Two hours later it had not yet met a test it could narrow. There is no
+saving to report from it.
+
 ## Left out
 
 Seven checks of A and one of B: they failed in a scratch copy, ran past the time
