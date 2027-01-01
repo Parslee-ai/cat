@@ -39,10 +39,14 @@ It runs your command unchanged, and says why, when it can't be sure: a filter it
 can't read, tests that look through their own assembly, a small project, or a
 build error that a missing file could explain.
 
-**Rebuild before handing off to a caller using `--no-build`.** A slice can
-fail on a new edit while an ordinary `dotnet test --no-build` still passes
-against the old assembly. Run ordinary `dotnet test` with the build enabled,
-or run `dotnet build` for the same project and configuration first.
+**After a slice, run ordinary `dotnet test` or `dotnet build` before using
+`--no-build`.** Even a failed slice leaves the ordinary assembly untouched.
+CAT writes a project-specific MSBuild guard under `obj` before compiling.
+It blocks subsequent VSTest `dotnet test --no-build` calls until an ordinary
+build records the current generation for that configuration and output.
+Tests already running can finish. Direct DLL runners and builds that bypass
+or remove the generated import are outside this protection. A later source
+edit still requires a rebuild.
 
 It answers "did my edit work?", not "can this land?". A mistake in a test file it
 left out goes unseen, so keep the full run in your gate. One wrong pass is known

@@ -157,18 +157,7 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
         "{text}"
     );
 
-    // A second caller can still see the previous green assembly after
-    // a failed slice. The ordinary build must pick up the changed helper.
-    project.write("Tests/Expected.cs", helper);
-    let failure = check("PriceTests", false, narrowed);
-    assert!(
-        failure.contains(warning) && failure.contains("Failed!"),
-        "{failure}"
-    );
-    for (options, expected, summary) in [
-        (&["--no-build"][..], true, "Passed:     1"),
-        (&[][..], false, "Failed:     1"),
-    ] {
+    let ordinary = |options: &[&str], expected: bool, summary: &str| {
         let result = Command::new("dotnet")
             .args(["test", "Tests", "--filter", "FullyQualifiedName~PriceTests"])
             .args(options)
@@ -179,7 +168,38 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
         let text = String::from_utf8([result.stdout, result.stderr].concat()).unwrap();
         assert_eq!(result.status.success(), expected, "{text}");
         assert!(text.contains(summary), "{text}");
-    }
+    };
+    let blocked = || ordinary(&["--no-build"], false, "Build this project");
+    let compiled = || {
+        let obj = project.0.join("Tests/obj/Debug");
+        let dir = fs::read_dir(obj).unwrap().flatten().next().unwrap().path();
+        fs::metadata(dir.join("Tests.dll"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = compiled();
+    check("PriceTests", true, narrowed);
+    blocked();
+    ordinary(&[], true, "Passed:     1");
+    assert_eq!(compiled(), before, "the guard caused a full recompile");
+    ordinary(&["--no-build"], true, "Passed:     1");
+
+    // Neither a compile error nor a failed slice authorizes the old green assembly.
+    project.write(
+        "Tests/Expected.cs",
+        "namespace T; static class Expected { }",
+    );
+    check("PriceTests", false, "error CS0117");
+    blocked();
+    project.write("Tests/Expected.cs", helper);
+    let failure = check("PriceTests", false, narrowed);
+    assert!(
+        failure.contains(warning) && failure.contains("Failed!"),
+        "{failure}"
+    );
+    blocked();
+    ordinary(&[], false, "Failed:     1");
 }
 
 /// Each once passed in a slice and failed in the whole project: a file that
