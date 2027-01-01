@@ -1,7 +1,7 @@
 """Prioritize cross-change checks using shared identifiers in changed Rust or C# lines."""
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from contextlib import ExitStack, contextmanager
 import itertools
 import json
@@ -12,6 +12,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
 from replay import borrow_objects, combined_commit, git, snapshot  # noqa: E402
@@ -148,6 +149,27 @@ def batch_controls(repo):
                 proc.kill()
 
 
+REPEAT_WORKERS = 4
+
+
+@contextmanager
+def repeat_workers(repo, compare):
+    """Each worker owns one Git stream. Join workers before checking stream exits."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    local = threading.local()
+    lock = threading.Lock()
+    with ExitStack() as streams, ThreadPoolExecutor(max_workers=REPEAT_WORKERS) as pool:
+
+        def run(i, j):
+            if not hasattr(local, "merge"):
+                with lock:
+                    local.merge = streams.enter_context(batch_controls(repo))
+            return compare(i, j, local.merge)
+
+        yield lambda i, j: pool.submit(run, i, j)
+
+
 def screen(source, base, heads, rows, limit, distinct_trees=False):
     """Check only enough candidates to fill the budget. Keep control failures visible."""
     try:
@@ -165,6 +187,12 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
     repeats = []
     trees = {}
     commits = {}
+    commit_locks = [threading.Lock() for _ in heads]
+    pending = deque()
+    submit = None
+    # Only a full scan is guaranteed to need every eligible pair. Keep
+    # partial budgets and the fallback strictly demand driven.
+    parallel = batch and distinct_trees and limit >= len(rows)
     with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
         check = None
         repo = Path(folder) / "scratch"
@@ -185,21 +213,27 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
             result.check_returncode()
             return result.stdout.strip()
 
-        def repeats_control(i, j):
+        def repeated_control(i, j, merge):
             # An apparently empty merge still changes ancestry. Confirm both
             # orders against the other control before saving a speculative slot.
             if trees[i] != baseline:
                 i, j = j, i
-            if trees[i] != baseline:
-                return False
             expected = trees[j]
             for a, b in ((i, j), (j, i)):
-                if a not in commits:
-                    commits[a] = combined_commit(repo, base, heads[a], trees[a])
-                if merge_tree(commits[a], heads[b]) != expected:
-                    return False
-            repeats.append(dict(pair=sorted([i, j]), control=j, tree=expected))
-            return True
+                with commit_locks[a]:
+                    if a not in commits:
+                        commits[a] = combined_commit(repo, base, heads[a], trees[a])
+                    commit = commits[a]
+                if merge(commit, heads[b]) != expected:
+                    return None
+            return dict(pair=sorted([i, j]), control=j, tree=expected)
+
+        def finish_oldest():
+            index, future = pending.popleft()
+            repeat = future.result()
+            if repeat:
+                repeats.append(repeat)
+                selected[index] = None
 
         for row in rows:
             i, j = row["pair"]
@@ -221,11 +255,30 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
                 if decisions[x] == "base-conflict":
                     break
             else:
-                if distinct_trees and repeats_control(i, j):
-                    continue
+                if distinct_trees and baseline in (trees[i], trees[j]):
+                    if parallel:
+                        if submit is None:
+                            submit = stack.enter_context(
+                                repeat_workers(repo, repeated_control)
+                            )
+                        # Keep at most two waves in flight so a failed stream
+                        # cannot leave thousands of requests queued on retry.
+                        if len(pending) == 2 * REPEAT_WORKERS:
+                            finish_oldest()
+                        pending.append((len(selected), submit(i, j)))
+                    else:
+                        repeat = repeated_control(i, j, merge_tree)
+                        if repeat:
+                            repeats.append(repeat)
+                            continue
                 selected.append(row)
                 if len(selected) == limit:
                     break
+        if pending:
+            # Consume in ranking order regardless of completion order.
+            while pending:
+                finish_oldest()
+            selected = [row for row in selected if row is not None]
     report = dict(candidates=selected, stacked=stacked, controls=decisions)
     if distinct_trees:
         report["repeated_controls"] = repeats

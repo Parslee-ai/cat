@@ -1,11 +1,13 @@
 """Screen only demanded heads and never rely on partial merge-tree output."""
 
 from contextlib import contextmanager
+import itertools
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -143,3 +145,75 @@ class ControlTests(unittest.TestCase):
                     rank.screen(repo, base, heads, rows, 1, True), expected
                 )
             self.assertEqual(calls, 4)
+
+    def test_full_scan_preserves_order_and_retries_late_worker_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            fixture(repo, "rust")
+            base, *heads = rank.snapshots(repo, ["base", "api.rs", "caller.rs"])
+            tree = rank.git(repo, "rev-parse", base + "^{tree}").stdout.strip()
+            for i in range(5):
+                heads.append(
+                    rank.git(
+                        repo,
+                        "-c",
+                        "user.name=test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit-tree",
+                        tree,
+                        "-p",
+                        base,
+                        "-m",
+                        f"empty {i}",
+                    ).stdout.strip()
+                )
+            rows = [
+                dict(pair=list(pair))
+                for pair in itertools.combinations(range(len(heads)), 2)
+            ]
+            rows.reverse()
+            with patch.object(
+                rank, "repeat_workers", side_effect=AssertionError("speculation")
+            ):
+                partial = rank.screen(
+                    repo, base, heads, [rows[0], rows[-1], rows[1]], 1, True
+                )
+            self.assertEqual(partial["candidates"], rows[-1:])
+            self.assertEqual(len(partial["repeated_controls"]), 1)
+            self.assertEqual(set(partial["controls"]), {0, 1, 5, 6})
+
+            expected = rank._screen(repo, base, heads, rows, len(rows), True, False)
+            self.assertEqual(expected["candidates"], rows[-1:])
+            self.assertEqual(len(expected["repeated_controls"]), len(rows) - 1)
+            with patch.object(
+                rank, "combined_commit", wraps=rank.combined_commit
+            ) as commits:
+                actual = rank.screen(repo, base, heads, rows, len(rows), True)
+            self.assertEqual(actual, expected)
+            self.assertEqual(commits.call_count, len(heads))
+
+            # Each stream must close successfully before any result is returned.
+            original = rank.batch_controls
+            opened = set()
+
+            @contextmanager
+            def late_failure(repo):
+                worker = threading.current_thread() is not threading.main_thread()
+                if worker:
+                    opened.add(threading.get_ident())
+                with original(repo) as merge:
+                    yield merge
+                if worker:
+                    raise rank.BatchUnavailable
+
+            with (
+                patch.object(rank, "batch_controls", late_failure),
+                patch.object(rank, "_screen", wraps=rank._screen) as attempts,
+            ):
+                self.assertEqual(
+                    rank.screen(repo, base, heads, rows, len(rows), True), expected
+                )
+                self.assertEqual(attempts.call_count, 2)
+                self.assertGreater(len(opened), 0)
+                self.assertLessEqual(len(opened), rank.REPEAT_WORKERS)

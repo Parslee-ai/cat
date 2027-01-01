@@ -241,6 +241,39 @@ is at least 1.5× faster median full scans without a material slowdown at five
 results. Report the repeated pair count because their frequency determines
 how many additional merge orders Git has to check.
 
+### Profiling a full scan
+
+For the parallel comparison trial use cb4c52a as the baseline for the
+distinct-tree benchmark above. Run the same CLI once to populate the
+index and again with `python3 -m cProfile -s cumulative tools/rank.py`
+followed by the same ranking arguments. Compare rank-only, ordinary
+screening and distinct-tree screening at five and 496 results. Profile
+times are inclusive. In particular, merge calls inside repeated-control
+checks also contribute to their caller. Do not add them together.
+
+On a shared Mac with 32 independent Rust branches, a warm full scan took
+3.71 seconds in the baseline profile. Checking for repeated controls took
+2.31 seconds, including both merge orders for 129 repeated pairs. Ranking
+itself took 0.007 seconds. For comparison, a cold rank-only run spent
+2.35 of 2.74 seconds collecting changes. These are single profiles, not
+speedup estimates. Use paired wall times for speedups because the main
+thread profiler does not see all worker activity.
+
+Seven warm pairs with the repository benchmark gave full-scan medians
+of 3.981 and 2.168 seconds. Five-result times were 0.938 and 1.033 seconds
+while other tests ran. A follow-up without concurrent local tests balanced
+which version ran first, excluded one seed per budget and measured child
+CPU with `getrusage(RUSAGE_CHILDREN)` around each CLI process.
+
+| Warm median in seconds | Previous wall | Parallel wall | Previous CPU | Parallel CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Five results, 14 pairs | 0.903 | 0.906 | 0.785 | 0.802 |
+| Full scan, 8 pairs | 3.949 | 2.200 | 3.296 | 3.642 |
+
+All reports were byte-identical. Full scans used about 10% more CPU to
+reduce latency. A saturated machine or fewer repeated pairs may yield
+smaller gains. This trial did not measure multi-agent throughput.
+
 ## Audit whether a group hides a smaller failure
 
 Run `python3 subsets.py` here with Rust and .NET 10 installed. It checks two
