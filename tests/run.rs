@@ -324,6 +324,33 @@ fn only_the_newest_passes_of_a_check_are_kept() {
 }
 
 #[test]
+fn a_shadow_refresh_at_capacity_preserves_every_pass_for_other_worktrees() {
+    let repo = Repo::new();
+    let options = ["--out", "out"];
+    for input in ["one", "two", "three", "four", "five"] {
+        fs::write(repo.at("a/src/x"), input).unwrap();
+        assert!(repo.run("a", &options, BUILD).status.success());
+    }
+    // The oldest key already occupies a slot. Verify it again in the other checkout.
+    assert!(repo
+        .run("b", &["--out", "out", "--shadow"], BUILD)
+        .status
+        .success());
+    assert_eq!(repo.runs(), 6);
+    for input in ["one", "two", "three", "four", "five"] {
+        fs::write(repo.at("a/src/x"), input).unwrap();
+        let result = repo.run("a", &options, BUILD);
+        assert!(
+            said(&result).contains("reused"),
+            "{input}: {}",
+            said(&result)
+        );
+        assert_eq!(fs::read_to_string(repo.at("a/out/lib")).unwrap(), input);
+    }
+    assert_eq!(repo.runs(), 6);
+}
+
+#[test]
 fn a_pattern_covers_files_added_later_anywhere_below_it() {
     let repo = Repo::new();
     for tree in ["a", "b"] {
