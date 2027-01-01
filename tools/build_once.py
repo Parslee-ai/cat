@@ -18,7 +18,7 @@ import exact
 from replay import borrow_objects
 
 
-def requests(data, follow=None):
+def requests(data, follow=None, open_pr=None):
     if not isinstance(data, list) or not 1 <= len(data) <= 1024:
         raise ValueError("expected a nonempty list of requests")
     seen = set()
@@ -30,7 +30,14 @@ def requests(data, follow=None):
             or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", item["share_group"])
         ):
             raise ValueError("expected a nonempty test sharing group")
-        extra = set(item) - {"id", "tests", "share_group"}
+        if "pr_head" in item and (
+            not open_pr
+            or not isinstance(item["pr_head"], str)
+            or not re.fullmatch("[a-f0-9]{40}", item["pr_head"])
+            or item.get("head", item["pr_head"]) != item["pr_head"]
+        ):
+            raise ValueError("expected the requested PR head and --open-pr")
+        extra = set(item) - {"id", "tests", "share_group", "pr_head"}
         if not {"id", "tests"} <= set(item):
             raise ValueError("expected id and tests")
         if extra and (
@@ -62,7 +69,55 @@ def requests(data, follow=None):
         seen.add(key)
     if len({item["tree"] for item in data if "tree" in item}) > 1:
         raise ValueError("one build requires one expected tree")
+    if open_pr is not None and (
+        not re.fullmatch(
+            r"[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[1-9][0-9]*", open_pr
+        )
+        or len({item["pr_head"] for item in data if "pr_head" in item}) != 1
+    ):
+        raise ValueError("expected owner/repo/number and one requested PR head")
     return data
+
+
+def pr_admission(pr, head):
+    """One live read at dispatch, only for callers following an open PR."""
+    repo, number = pr.rsplit("/", 1)
+    try:
+        row = json.loads(
+            subprocess.check_output(
+                [
+                    "gh",
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    f"repos/{repo}/pulls/{number}",
+                ],
+                stderr=subprocess.PIPE,
+                timeout=10,
+            )
+        )
+        state, current = row["state"], row["head"]["sha"]
+        if (
+            type(row["number"]) is int
+            and row["number"] == int(number)
+            and row["base"]["repo"]["full_name"].lower() == repo.lower()
+            and state in ("open", "closed")
+            and re.fullmatch("[a-f0-9]{40}", current)
+        ):
+            if state == "open" and current == head:
+                return None
+            return dict(status="stale", pr=pr, state=state, current=current)
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
+        pass
+    return dict(status="inconclusive", pr=pr)
 
 
 class Projections:
@@ -203,6 +258,14 @@ def run(args, command, items):
             ready.append(item)
     if not ready:
         return
+    head = next((item["pr_head"] for item in ready if "pr_head" in item), None)
+    if head and (rejection := pr_admission(args.open_pr, head)):
+        for item in ready:
+            if "pr_head" in item:
+                yield dict(**item, **rejection)
+        ready = [item for item in ready if "pr_head" not in item]
+        if not ready:
+            return
     subprocess.run(command, check=True, stdout=sys.stderr)
     digest = fingerprint(args.root)
     if not (args.root / args.artifact).is_file():
@@ -238,6 +301,10 @@ def main(argv):
     parser.add_argument(
         "--follow", type=Path, help="trusted checkout with consumer branch refs"
     )
+    parser.add_argument(
+        "--open-pr",
+        help="check OWNER/REPO/NUMBER on GitHub at dispatch for pr_head callers",
+    )
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument(
         "--timeout", type=int, default=120, help="seconds per test process"
@@ -253,7 +320,9 @@ def main(argv):
     ):
         parser.error("use a relative artifact and positive limits")
     try:
-        items = requests(json.loads(args.requests.read_bytes()), args.follow)
+        items = requests(
+            json.loads(args.requests.read_bytes()), args.follow, args.open_pr
+        )
         outcomes = set()
         for result in run(args, argv[split + 1 :], items):
             print(json.dumps(result), flush=True)

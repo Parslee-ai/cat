@@ -696,6 +696,39 @@ inputs separately. Leave historical checks, fixed revisions and
 independent gates unpinned. A branch check cannot detect an unrefreshed
 ref, a move away and back, edits in place or changes to the merge base.
 
+### Skip a build when the PR closes in the queue
+
+A branch can stay at the same commit after its PR merges. For advisory
+work needed only while that PR is open, invoke the worker **when a slot
+opens**. Supply the GitHub repository and PR number on the command line.
+Add the original author commit as `pr_head` only to requests that expire
+on closure or a new head. A fixed reviewer can still request the snapshot.
+
+```json
+[
+  {"id":"preview","tests":["parsing"],"pr_head":"0123456789abcdef0123456789abcdef01234567"},
+  {"id":"review","tests":["sorting"]}
+]
+```
+
+```sh
+python3 "$CAT_TOOLS/build_once.py" rust build-out suite ready.json --open-pr owner/repo/42 -- \
+  rustc --test lib.rs -o build-out/suite
+```
+
+One GitHub CLI read serves the entire batch. Use one PR and one author
+commit per batch. A closed PR or changed head returns `stale`. An unavailable
+or inconsistent response returns `inconclusive`. Both exit 2 even if a
+fixed reviewer passes. Read every row for failures. If no caller remains,
+the compiler never starts. Without this option CAT makes no GitHub request.
+
+The check is for dispatch only. It adds a network round trip, including
+for mixed batches, with a ten-second timeout. Use it for expensive builds.
+It cannot detect later movement in a nested queue or while tests run.
+Keep the frozen source, independent gates and final PR and merge-tree
+checks. Combine with `--follow` for local branch or merge pins. Never
+infer permission to drop a historical check from its association with a PR.
+
 ### Recheck the merge when a build slot opens
 
 An unchanged author branch can have a different integrated result after

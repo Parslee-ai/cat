@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,7 +33,7 @@ class BuildOnce(unittest.TestCase):
 }
 """)
 
-    def invoke(self, names, code, command=BUILD, pins=None):
+    def invoke(self, names, code, command=BUILD, pins=None, pr=None):
         requests = [dict(id=str(i), tests=[n]) for i, n in enumerate(names)]
         for item, pin in zip(requests, pins or []):
             item.update(pin)
@@ -46,12 +47,14 @@ class BuildOnce(unittest.TestCase):
                 "suite",
                 "requests",
                 *(["--follow", "."] if pins else []),
+                *(["--open-pr", pr] if pr else []),
                 "--",
                 sys.executable,
                 "-c",
                 command,
             ],
             cwd=self.root,
+            env=dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]),
             text=True,
             capture_output=True,
             timeout=90,
@@ -122,6 +125,75 @@ class BuildOnce(unittest.TestCase):
             base_ref="refs/heads/target",
             tree=git("rev-parse", "author^{tree}"),
         )
+
+    def github(self, state="open", sha="a" * 40, repo="org/app"):
+        gh = self.root / "gh"
+        response = dict(
+            state=state,
+            number=12,
+            head=dict(sha=sha),
+            base=dict(repo=dict(full_name=repo)),
+        )
+        gh.write_text(
+            "#!/bin/sh\n"
+            'test "$*" = "api --hostname github.com repos/org/app/pulls/12" || exit 1\n'
+            "echo read >> reads\n"
+            f"echo '{json.dumps(response)}'\n"
+        )
+        gh.chmod(0o700)
+
+    def test_pr_dispatch_checks_once_and_skips_only_expired_demand(self):
+        pin = dict(pr_head="a" * 40, share_group="same")
+        for state, current in [("closed", "a"), ("open", "b")]:
+            self.github(state, current * 40)
+            rows = self.invoke(["isolated"] * 2, 2, pins=[pin, pin], pr="org/app/12")
+            self.assertEqual([r["status"] for r in rows], ["stale", "stale"])
+            self.assertEqual(rows[0]["state"], state)
+            self.assertFalse((self.root / "count").exists())
+        self.github()
+        rows = self.invoke(["isolated"] * 2, 0, pins=[pin, pin], pr="org/app/12")
+        self.assertEqual([r["status"] for r in rows], ["observed-pass"] * 2)
+        self.assertEqual((self.root / "reads").read_text().splitlines(), ["read"] * 3)
+        self.assertEqual((self.root / "count").read_text(), "built")
+
+    def test_api_failure_never_grants_a_pass_or_runs_a_build(self):
+        gh = self.root / "gh"
+        for script in ["exit 1", "echo nonsense", "echo '{}'"]:
+            gh.write_text("#!/bin/sh\n" + script + "\n")
+            gh.chmod(0o700)
+            rows = self.invoke(
+                ["isolated"], 2, pins=[dict(pr_head="a" * 40)], pr="org/app/12"
+            )
+            self.assertEqual(rows[0]["status"], "inconclusive")
+            self.assertFalse((self.root / "count").exists())
+
+    def test_wrong_repository_cannot_suppress_reviewers_failure(self):
+        self.github(repo="other/app")
+        pins = [dict(pr_head="a" * 40, share_group="same"), dict(share_group="same")]
+        rows = self.invoke(["broken"] * 2, 2, pins=pins, pr="org/app/12")
+        self.assertEqual([r["status"] for r in rows], ["inconclusive", "failed"])
+        self.assertEqual(rows[1]["attempt"], "1")
+
+    def test_closed_pr_still_serves_fixed_snapshot(self):
+        self.github("closed")
+        rows = self.invoke(
+            ["isolated"] * 2, 2, pins=[dict(pr_head="a" * 40)], pr="org/app/12"
+        )
+        self.assertEqual([r["status"] for r in rows], ["stale", "observed-pass"])
+        self.assertEqual((self.root / "count").read_text(), "built")
+
+    def test_pr_requires_opt_in_and_a_single_pinned_head(self):
+        self.github()
+        pin = dict(pr_head="a" * 40)
+        for pr, pins in [
+            (None, [pin]),
+            ("org/app/12", []),
+            ("org/app/12?x", [pin]),
+            ("org/app/12", [pin, dict(pr_head="b" * 40)]),
+        ]:
+            self.assertEqual(self.invoke(["isolated"] * 2, 2, pins=pins, pr=pr), [])
+        self.assertFalse((self.root / "reads").exists())
+        self.assertFalse((self.root / "count").exists())
 
     def test_skip_changed_tree_and_conflict_before_compiling(self):
         pin = self.integration()
