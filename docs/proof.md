@@ -388,7 +388,9 @@ checkout were left out, 19 in all with the comparison runs.
 
 `cat-tool hook` has been on for the Claude sessions of this Mac since 13:45 UTC on
 1 January. Two hours later it had not yet met a test it could narrow. There is no
-saving to report from it.
+saving to report from it. It has a cost: in Claude Code's auto mode, calls sent in
+the same turn as a rewritten command were refused once and had to be sent again. Of 290
+earlier commands that it would rewrite, 27 shared their turn.
 
 ## Left out
 
