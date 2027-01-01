@@ -60,16 +60,41 @@ def read_inventory(path):
     return data["sha256"], cases
 
 
-def case_inventory(path, artifact, names, *, subset=False, additional=()):
+def artifact_digest(artifact):
     digest = hashlib.sha256()
     with artifact.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def integrated_selection(path, language, artifact):
+    def unique_fields(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate selection field")
+        return dict(pairs)
+
+    data = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"language", "sha256", "tests"}
+        or data["language"] != language
+        or not isinstance(data["tests"], list)
+        or not all(isinstance(t, str) for t in data["tests"])
+        or not valid_selection(data["tests"])
+        or data["sha256"] != artifact_digest(artifact)
+    ):
+        raise ValueError("expected an integrated selection for this artifact")
+    return data
+
+
+def case_inventory(path, artifact, names, *, subset=False, additional=()):
+    digest = artifact_digest(artifact)
     cases = {}
     methods = {}
     for source in (path, *additional):
         expected, rows = read_inventory(source)
-        if digest.hexdigest() != expected:
+        if digest != expected:
             raise ValueError("inventory belongs to another assembly")
         # A shared method must mean the same complete set to every caller.
         # Simply unioning two incomplete lists could hide a disagreement.
@@ -214,6 +239,12 @@ def main(argv=None):
         action="append",
         help="reviewed C# inventory for this assembly (repeat for compatible callers)",
     )
+    parser.add_argument(
+        "--integrated",
+        type=Path,
+        action="append",
+        help="also require the exact selection from the combined source tree",
+    )
     args = parser.parse_args(argv)
     if args.cases and args.language != "csharp":
         parser.error("--cases requires csharp")
@@ -221,6 +252,11 @@ def main(argv=None):
         parser.error("supply distinct exact test names and a positive timeout")
     try:
         artifact = args.artifact.resolve(strict=True)
+        if args.integrated:
+            if len(args.integrated) != 1:
+                raise ValueError("supply one combined selection")
+            plan = integrated_selection(args.integrated[0], args.language, artifact)
+            args.names = list(dict.fromkeys([*args.names, *plan["tests"]]))
         cases = (
             case_inventory(
                 args.cases[0], artifact, args.names, additional=args.cases[1:]
@@ -229,6 +265,8 @@ def main(argv=None):
             else None
         )
         rows = execute(args.language, artifact, args.names, args.timeout, cases)
+        if args.integrated and artifact_digest(artifact) != plan["sha256"]:
+            raise ValueError("artifact changed during execution")
     except (
         KeyError,
         ValueError,
