@@ -18,6 +18,7 @@ mod blame;
 mod check;
 mod csharp;
 mod fingerprint;
+mod hook;
 mod load;
 mod record;
 mod sandbox;
@@ -60,6 +61,8 @@ cat-tool inputs [--toml <name>] -- <command>...  Runs it and lists the files it
                        entry for cat.toml (macOS)
 cat-tool slice -- dotnet test <project> --filter <tests>  Compiles only the files
                        those tests need, or runs the command as it is
+cat-tool hook          Claude Code's PreToolUse hook: puts `cat-tool slice --` in
+                       front of a filtered `dotnet test` that lands nothing
 cat-tool why <check>   Explains the last decision, as text or with --json
 cat-tool stats         What was reused in this repository, and the time avoided
 cat-tool load [seconds]  Processor use by repository, across the whole machine
@@ -91,6 +94,7 @@ fn main() -> ExitCode {
         Some("stats") => stats(),
         Some("load") => load(&args[1..]),
         Some("slice") => slice::command(&args[1..]),
+        Some("hook") => hook::command(),
         _ => Err(USAGE.to_string()),
     };
     result.unwrap_or_else(|message| {
