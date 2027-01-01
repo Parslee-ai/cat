@@ -730,3 +730,51 @@ Run `CAT_SCOPE_DOTNET=1 python3 -m unittest discover -s bench/swarm -p test_scop
 with the .NET 10 SDK and NuGet access. Linux CI verifies that a broken
 test selected twice remains a failure in the first chunk, a distinct
 test runs in the second and the integration exclusion holds.
+
+## Share source analysis across different revisions
+
+Use [source_batch.py](source_batch.py) inside a trusted Python host that
+already has several immutable snapshots ready. Separate the work that
+depends only on file contents from decisions that need the whole checkout.
+For example, the Rust lexer can read the same file once, while each
+caller still resolves module paths, reads its own manifest and decides
+whether to retain a target.
+
+```python
+from source_batch import source_batch
+
+def declarations(path, source, context):
+    # An example navigation hint only. Comments and strings can match too.
+    return b"\n".join(line for line in source.splitlines() if b"class " in line)
+
+with source_batch(declarations, jobs=2) as submit:
+    first = submit("Test.cs", b"partial class Cases {}", b"")
+    peer = submit("Test.cs", b"partial class Cases {}", b"")
+    changed = submit("Test.cs", b"partial class Other {}", b"")
+    assert first() == peer() != changed()
+```
+
+Submit all ready inputs before waiting on replies. The host must read
+each input from the intended revision. The batch compares the logical
+path, exact source bytes and explicit context bytes before submitting
+work. A reply waits for the original result, including any exception.
+Use a new batch for retries. A parser error or incomplete response must
+retain the ordinary check. Never use a source hint as a test verdict.
+
+Keep the analyzer, toolchain and environment fixed for one batch.
+The callback must return bytes, read only the supplied inputs and
+never wait on the same pool. Keep path resolution and file discovery
+outside it. In C#, a partial class can inherit an integration attribute
+from another file. Collect declarations separately for each project
+and revision, then supply the relevant qualified names in a canonical,
+unambiguous encoding as context for any dependent pass. Sharing by
+the test file alone would give the wrong answer.
+
+Use small, finite batches. All distinct inputs and results stay in
+memory until the batch ends. Bound the total input and output size at
+the host. Keep the direct path for a lone request. Measure the cost of
+copying results and resolving dependencies along with the saved calls.
+
+Run `python3 -m unittest discover -s bench/swarm -p test_source_batch.py`
+with rustc on PATH. CI checks that duplicates leave a worker available
+and a same-length Rust edit still fails under the affected edition.
