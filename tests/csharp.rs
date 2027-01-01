@@ -89,7 +89,8 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
         text
     };
     let narrowed = "compiling the 3 of 12 files";
-    check("PriceTests", true, narrowed);
+    let warning = "Rebuild it before using --no-build";
+    assert!(check("PriceTests", true, narrowed).contains(warning));
 
     let app = "namespace App; public static class Price { public static int Of(int n) => n * 3; }";
     project.write("App/Price.cs", app);
@@ -155,6 +156,30 @@ fn a_slice_answers_as_the_whole_project_would_for_the_tests_asked_for() {
         all.status.success() && text.contains("Passed:     9"),
         "{text}"
     );
+
+    // A second caller can still see the previous green assembly after
+    // a failed slice. The ordinary build must pick up the changed helper.
+    project.write("Tests/Expected.cs", helper);
+    let failure = check("PriceTests", false, narrowed);
+    assert!(
+        failure.contains(warning) && failure.contains("Failed!"),
+        "{failure}"
+    );
+    for (options, expected, summary) in [
+        (&["--no-build"][..], true, "Passed:     1"),
+        (&[][..], false, "Failed:     1"),
+    ] {
+        let result = Command::new("dotnet")
+            .args(["test", "Tests", "--filter", "FullyQualifiedName~PriceTests"])
+            .args(options)
+            .env("DOTNET_CLI_UI_LANGUAGE", "en")
+            .current_dir(&project.0)
+            .output()
+            .unwrap();
+        let text = String::from_utf8([result.stdout, result.stderr].concat()).unwrap();
+        assert_eq!(result.status.success(), expected, "{text}");
+        assert!(text.contains(summary), "{text}");
+    }
 }
 
 /// Each once passed in a slice and failed in the whole project: a file that

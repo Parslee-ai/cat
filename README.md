@@ -39,6 +39,11 @@ It runs your command unchanged, and says why, when it can't be sure: a filter it
 can't read, tests that look through their own assembly, a small project, or a
 build error that a missing file could explain.
 
+**Rebuild before handing off to a caller using `--no-build`.** A slice can
+fail on a new edit while an ordinary `dotnet test --no-build` still passes
+against the old assembly. Run ordinary `dotnet test` with the build enabled,
+or run `dotnet build` for the same project and configuration first.
+
 It answers "did my edit work?", not "can this land?". A mistake in a test file it
 left out goes unseen, so keep the full run in your gate. One wrong pass is known
 to be possible: application code that searches every loaded assembly won't find
