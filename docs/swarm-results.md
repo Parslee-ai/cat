@@ -441,6 +441,32 @@ python3 dispatch_budget.py --pairs 4 > /tmp/group-budget.jsonl
 python3 dispatch_budget.py --first-failure --pairs 4 > /tmp/first-failure.jsonl
 ```
 
+### Hold the repair policy fixed
+
+Run `python3 bench/swarm/dispatch_budget.py --matched --pairs 4` from
+the repository root. Both arms use two workers and repair immediately
+after the first failed integration. Only one inspects the plan. In the
+missed case the last author declares one unit and submits two. The real
+compiler must catch the excess even though the plan fits.
+
+| Scenario | Ordinary compiler calls | With plan check | Work eliminated |
+| --- | ---: | ---: | --- |
+| All changes fit | 5 | 5 | None |
+| Plan reveals the excess | 7 | 5 | Original third control and failing integration |
+| Plan understates the change | 7 | 7 | None |
+
+The [four-pair pilot](matched-repair.csv) used a separate driver with
+the same first-failure policy. On visible conflicts elapsed time fell
+24.4% in Rust and 20.5% in C#. Compatible tasks took 14.6% longer in
+Rust and 0.4% longer in C#. Never count the two avoided calls again
+as reuse. The pilot's CPU includes the driver and children. The repo
+command reports child CPU only.
+
+Linux CI repeats one pair per row and language. It checks the exact
+compiler receipts, expected failure diagnostic and independently built
+final tree. The workflow archives `matched-repair.jsonl`. Timing varies
+by host and is descriptive. The mix of cases is artificial.
+
 This exercises one scripted failure pattern per language. It cannot show
 how often reservations are known, whether an author acted on a notice,
 how long a real repair takes or how many changes survive review.
