@@ -916,6 +916,42 @@ fn a_file_git_does_not_track_is_refused_until_declared() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn an_enforced_check_does_not_retry_its_own_failure_hint() {
+    let repo = Repo::on_main();
+    // A second invocation would hide the first failure.
+    let entry = r#"[check.x]
+run = 'echo ran >> "$LOG"; if [ "$(wc -l < "$LOG")" -eq 1 ]; then echo first-fault; exit 1; fi'
+in = ["src"]
+enforce = true
+"#;
+    fs::write(repo.at("a/cat.toml"), entry).unwrap();
+    let (passed, text) = check(&repo, "a", &["x"]);
+    assert!(!passed && text.contains("first-fault"), "{text}");
+    assert!(!text.contains("Renew"), "{text}");
+    assert_eq!(repo.runs(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_enforced_failure_still_identifies_another_affected_checkout() {
+    let repo = Repo::on_main();
+    for tree in ["a", "b"] {
+        fs::write(
+            repo.at(&format!("{tree}/cat.toml")),
+            "[check.x]\nrun = 'echo ran >> \"$LOG\"; exit 1'\nin = ['src']\nenforce = true\n",
+        )
+        .unwrap();
+        let (passed, text) = check(&repo, tree, &["x"]);
+        assert!(!passed, "{text}");
+        if tree == "b" {
+            assert!(text.contains("also failed in 1 other checkout"), "{text}");
+        }
+    }
+    assert_eq!(repo.runs(), 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_stale_entry_gives_the_true_result_and_saves_nothing() {
     let repo = Repo::on_main();
     fs::write(repo.at("a/new"), "good").unwrap();

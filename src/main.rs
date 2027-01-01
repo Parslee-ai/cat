@@ -511,7 +511,9 @@ fn execute(run: &Run) -> ExitCode {
         log(&store, &event);
         return exit(ran.code);
     }
-    if ran.status == "fail" && run.enforce {
+    // Only direct runs need this hint. The batch parent looks for denial
+    // messages in this output and would mistake our hint for a real one.
+    if ran.status == "fail" && run.enforce && handoff.is_none() {
         say!(
             "cat-tool: {} may read only what it declares; \"Operation not permitted\" above \
              means a file is missing from its inputs",
