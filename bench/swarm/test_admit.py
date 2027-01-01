@@ -39,7 +39,13 @@ class AdmissionTests(unittest.TestCase):
         lines = io.StringIO("".join(json.dumps(e) + "\n" for e in events))
         output = io.StringIO()
         args = SimpleNamespace(
-            cases=None, root=None, limit=4, independent=False, meter=False, jobs=2
+            reuse_passes=False,
+            cases=None,
+            root=None,
+            limit=4,
+            independent=False,
+            meter=False,
+            jobs=2,
         )
         with (
             patch("admit.threading") as reader,
@@ -172,6 +178,103 @@ class AdmissionTests(unittest.TestCase):
         )
         self.ask("later")
         self.assertEqual(self.host.pending, {"later": "a"})
+
+    def test_late_cli_saves_one_run_with_all_replies(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "suite.rs"
+            source.write_text("#[test] fn first() {}\n#[test] fn second() {}\n")
+            subprocess.run(
+                ["rustc", "--test", source, "-o", root / "suite"], check=True
+            )
+            rows = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("late.py")),
+                    "rust",
+                    folder,
+                    "suite",
+                    "first",
+                    "second",
+                    "--pairs",
+                    "1",
+                ],
+                timeout=60,
+                text=True,
+            )
+            self.assertEqual(
+                [json.loads(line)["runs"] for line in rows.splitlines()], [2, 1]
+            )
+
+    def test_only_a_complete_repeat_can_reuse_one_run(self):
+        from unittest.mock import Mock
+
+        check = Mock(return_value="same")
+        self.host.recheck = check
+        for i, names in enumerate(("a", "b", "ab", "ba")):
+            for name in names:
+                self.ask(str(i) + name, name)
+            self.assertFalse(self.host.reuse_pending())
+            run, _ = self.host.start()
+            self.host.finish(run, "observed-pass")
+        for i, name in enumerate("abb"):
+            self.ask("late" + str(i), name)
+        self.assertTrue(self.host.reuse_pending())
+        check.assert_called_once_with()
+        self.assertFalse(self.host.pending)
+        self.assertEqual(
+            self.events[-3:],
+            [
+                dict(
+                    id="late" + str(i),
+                    test=name,
+                    run=3,
+                    status="observed-pass",
+                    reused=True,
+                )
+                for i, name in enumerate("abb")
+            ],
+        )
+
+    def test_failed_or_incomplete_evidence_ends_session_reuse(self):
+        for outcome in ("nonzero", "inconclusive"):
+            host = Admission("same", 1, lambda **e: None, recheck=lambda: "same")
+            for i, status in enumerate(("observed-pass", outcome, "observed-pass")):
+                host.request(dict(id=str(i), test="abc"[i], bundle="same"))
+                run, _ = host.start()
+                host.finish(run, status)
+            self.assertFalse(host.passes)
+            self.assertIsNone(host.recheck)
+
+    def test_late_recheck_catches_equal_size_edit_even_with_same_mtime(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dep = root / "input"
+            dep.write_text("one")
+            original = dep.stat()
+            bundle = fingerprint(root)
+            self.host.bundle = bundle
+            self.host.recheck = lambda: fingerprint(root)
+            self.ask("first", bundle=bundle)
+            run, _ = self.host.start()
+            self.host.finish(run, "observed-pass")
+            self.ask("busy", "b", bundle)
+            busy, _ = self.host.start()
+            dep.write_text("bad")
+            os.utime(dep, ns=(original.st_atime_ns, original.st_mtime_ns))
+            self.assertEqual(dep.stat().st_mtime_ns, original.st_mtime_ns)
+            self.ask("late", bundle=bundle)
+            self.assertTrue(self.host.reuse_pending())
+            self.host.finish(busy, "observed-pass")
+            self.ask("later", bundle=bundle)
+            self.assertEqual(
+                [e["id"] for e in self.events if e["status"] == "stale"],
+                ["late", "busy", "later"],
+            )
 
     def test_fifo_coalesces_only_pending_demand(self):
         for k in "abcd":
