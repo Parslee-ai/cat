@@ -1190,3 +1190,21 @@ in = ["cat.toml"]
     );
     assert_eq!(fs::read_to_string(repo.at("runs")).unwrap(), "ran\n");
 }
+
+#[test]
+fn a_reader_that_leaves_early_does_not_crash_a_report() {
+    let repo = Repo::new();
+    for args in [&["stats"][..], &["load"], &["load", "--json"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_cat-tool"))
+            .args(args)
+            .current_dir(repo.at("a"))
+            .env("CAT_STORE", repo.at("store"))
+            .stdout(writer)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {error}");
+    }
+}
