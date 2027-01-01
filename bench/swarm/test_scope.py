@@ -163,3 +163,86 @@ public class WriteTests {
             for row in results:
                 self.assertEqual(row["status"], "failed")
                 self.assertEqual(row["failed"], [broken[0]])
+
+            # Close the author's branch while the build is queued. The
+            # independent reviewer still needs that exact failing assembly.
+            self.check_queued_review(root, dll.name, broken[0])
+
+    def check_queued_review(self, root, artifact, test):
+        import json
+        import build_once
+
+        def git(*args):
+            return subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                ],
+                cwd=root,
+                text=True,
+            ).strip()
+
+        git("init", "-q")
+        git("commit", "--allow-empty", "-qm", "one")
+        git("commit", "--allow-empty", "-qm", "two")
+        pin = dict(
+            id="preview",
+            tests=[test],
+            ref="refs/heads/author",
+            head=git("rev-parse", "HEAD"),
+        )
+        queue = [
+            sys.executable,
+            "-c",
+            """
+import subprocess, sys
+subprocess.run(["git", "branch", "-f", "author", "HEAD~1"], check=True)
+subprocess.run(sys.argv[1:], check=True)
+""",
+        ]
+        for fixed in [False, True]:
+            git("branch", "-f", "author", "HEAD")
+            items = [pin]
+            if fixed:
+                items.append(dict(id="review", tests=[test]))
+            (root / "requests").write_text(json.dumps(items))
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    build_once.__file__,
+                    "csharp",
+                    "out",
+                    artifact,
+                    "requests",
+                    "--follow",
+                    ".",
+                    "--queue",
+                    json.dumps(queue),
+                    "--",
+                    "dotnet",
+                    "build",
+                    "--no-restore",
+                    "-o",
+                    "out",
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            rows = list(map(json.loads, proc.stdout.splitlines()))
+            self.assertEqual(rows[0]["status"], "stale")
+            self.assertEqual(len(rows), 1 + fixed)
+            if fixed:
+                self.assertEqual(rows[1]["id"], "review")
+                self.assertEqual(rows[1]["status"], "failed")
+                self.assertEqual(rows[1]["failed"], [test])
+            else:
+                self.assertFalse((root / "out").exists())

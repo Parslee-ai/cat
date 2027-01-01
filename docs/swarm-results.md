@@ -745,3 +745,46 @@ The historical sources are private. The public regression above checks the
 mechanism independently. Setup builds, authoring, review and release are
 outside these timings. Child CPU accounting was inconsistent. Two repeats
 on a busy host cannot establish live throughput or cost per accepted change.
+
+## When the last caller leaves the queue
+
+An author asks for the newest branch tip. A reviewer asks for a specific
+revision. The branch moves while both wait. Dropping the entire batch
+would suppress the review. Always building the old revision wastes a
+build when the author was alone.
+
+A controlled single-slot replay on a shared Mac tested two placements
+of the existing worker at `9da43c3`. Each arm had eight requests for
+builds per language. Two became obsolete in the queue, two were their
+replacements, two stayed current, one retained a fixed reviewer and one
+contained a known failure. A separate process held the slot until the
+request had a waiting ticket and any intended ref movement was complete.
+
+| Workload | Queue compiler only | Queue entire CAT worker | Test failures preserved |
+| --- | ---: | ---: | ---: |
+| Focused Rust module | 8 builds | 6 builds | 9 of 9 |
+| C# analyzer project | 8 builds | 6 builds | 1 of 1 |
+
+The second placement kept the build slot during testing. Across the two
+current-only runs the compiler-only placement freed the slot a total of
+3.27 seconds before final replies in Rust and 5.03 seconds in C#. The
+whole-worker placement freed it less than one sampling interval before
+exit in these runs. These are sampled availability windows. No second
+build is assumed to have used them.
+
+[Queued admission](../tools/README.md#release-the-build-slot-before-running-tests)
+splits those phases. Repeat the regression checks from `bench/swarm` with
+Rust, .NET 10 and NuGet available.
+
+```sh
+python3 -m unittest test_build_once -k queue
+CAT_SCOPE_DOTNET=1 python3 -m unittest test_scope
+```
+
+The test launcher changes the branch before invoking the callback. Both
+languages must skip an obsolete-only build, retain the fixed review and
+surface a failing test. Rust also checks slot release before execution.
+A launcher returning success without a completed build cannot earn a
+pass. These checks run on Linux and macOS. The experiment deliberately
+creates supersession. It cannot estimate its prevalence or predict live
+throughput. Keep fixed gates and independent integration checks.
