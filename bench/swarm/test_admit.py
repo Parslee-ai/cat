@@ -728,3 +728,172 @@ print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;')
                     for i, n in enumerate(names)
                 ],
             )
+
+
+class CheckoutTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.head = "1" * 40
+        self.other = "2" * 40
+        self.host = Admission(
+            "bundle",
+            4,
+            lambda **event: self.events.append(event),
+            recheck=lambda: "bundle",
+            checkouts={"a": Path("a"), "b": Path("b")},
+        )
+
+    def item(self, key, name):
+        return dict(id=key, checkout=key[0], head=self.head, bundle="bundle", test=name)
+
+    def replies(self):
+        return {r["id"]: r["status"] for r in self.events if "id" in r}
+
+    def test_move_while_queued_keeps_other_subscribers(self):
+        with patch("admit.checkout_head", return_value=self.head) as read:
+            self.host.request(self.item("b0", "busy"))
+            busy, _ = self.host.start()
+            self.host.request(
+                dict(
+                    ready=[
+                        self.item("a1", "only_old"),
+                        self.item("a2", "shared"),
+                        self.item("b1", "shared"),
+                        self.item("b2", "needed"),
+                    ]
+                )
+            )
+            read.side_effect = lambda root: (
+                self.other if root == Path("a") else self.head
+            )
+            self.host.finish(busy, "observed-pass")
+            read.reset_mock()
+            run, names = self.host.start()
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(names, ["shared", "needed"])
+            self.assertEqual(self.events[-1]["requests"], ["b1", "b2"])
+            self.host.finish(run, "observed-pass")
+        self.assertEqual(
+            self.replies(),
+            dict(
+                a1="stale",
+                a2="stale",
+                b0="observed-pass",
+                b1="observed-pass",
+                b2="observed-pass",
+            ),
+        )
+        self.assertFalse(self.host.pins)
+
+    def test_move_during_run_and_during_reuse(self):
+        with patch("admit.checkout_head", return_value=self.head) as read:
+            self.host.request(self.item("a1", "one"))
+            run, _ = self.host.start()
+            self.host.request(self.item("b1", "one"))
+            read.side_effect = lambda root: (
+                self.other if root == Path("a") else self.head
+            )
+            self.host.finish(run, "observed-pass")
+            self.host.request(self.item("a2", "one"))
+            self.host.request(self.item("b2", "one"))
+            self.assertTrue(self.host.reuse_pending())
+        self.assertEqual(
+            self.replies(),
+            dict(
+                a1="stale",
+                b1="observed-pass",
+                a2="stale",
+                b2="observed-pass",
+            ),
+        )
+        self.assertTrue(self.events[-1]["reused"])
+        self.assertFalse(self.host.pins)
+
+    def test_missing_checkout_and_invalid_pins_take_no_slot(self):
+        self.host.request(self.item("x0", "one"))
+        self.host.request(dict(self.item("a1", "one"), head="123"))
+        self.host.request(dict(id="a2", test="one", bundle="bundle"))
+        self.host.request(self.item("a3", "one"))
+        self.host.request(self.item("a4", "one"))
+        self.host.request(dict(id="a4", withdraw=True))
+        with patch("admit.checkout_head", return_value=None):
+            self.assertIsNone(self.host.start())
+        self.assertFalse(self.host.running)
+        self.assertFalse(self.host.pending)
+        self.assertFalse(self.host.pins)
+        self.assertEqual(
+            self.replies(),
+            dict(
+                x0="invalid",
+                a1="invalid",
+                a2="invalid",
+                a3="inconclusive",
+                a4="withdrawn",
+            ),
+        )
+
+    def test_worker_skips_obsolete_name_and_drains_next_request(self):
+        import json
+        from fixture import fixture
+        from admit import checkout_head
+        from replay import snapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root, "rust")
+            bundle = root / "bundle"
+            bundle.mkdir()
+            self.assertIsNone(checkout_head(bundle))
+            source = root / "check.rs"
+            source.write_text("#[test] fn obsolete(){panic!()} #[test] fn needed(){}")
+            subprocess.run(
+                ["rustc", "--test", source, "-o", bundle / "suite"], check=True
+            )
+            key = fingerprint(bundle)
+            work = [
+                dict(
+                    id="old",
+                    test="obsolete",
+                    bundle=key,
+                    checkout="a",
+                    head=snapshot(root, "base"),
+                ),
+                dict(
+                    id="current",
+                    test="needed",
+                    bundle=key,
+                    checkout="a",
+                    head=snapshot(root, "HEAD"),
+                ),
+            ]
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    Path(__file__).resolve().parents[2] / "tools/admit.py",
+                    "rust",
+                    bundle,
+                    "suite",
+                    "--jobs",
+                    "1",
+                    "--follow",
+                    "a",
+                    root,
+                ],
+                input=json.dumps(dict(ready=work)) + "\n",
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=True,
+            )
+            rows = list(map(json.loads, result.stdout.splitlines()))
+            self.assertEqual(
+                [r["tests"] for r in rows if r["status"] == "admitted"], [["needed"]]
+            )
+            self.assertEqual(
+                [
+                    (r["id"], r["status"])
+                    for r in rows
+                    if "id" in r and r["status"] != "queued"
+                ],
+                [("old", "stale"), ("current", "observed-pass")],
+            )

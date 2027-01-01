@@ -72,10 +72,43 @@ def listed_names(args):
     return set(tests)
 
 
+def checkout_head(root):
+    # A removed worktree must not silently resolve to its enclosing repository.
+    try:
+        return subprocess.check_output(
+            [
+                "git",
+                "--git-dir",
+                str(root / ".git"),
+                "rev-parse",
+                "--verify",
+                "HEAD^{commit}",
+            ],
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=5,
+        ).strip()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+
+
 class Admission:
     def __init__(
-        self, bundle, limit, emit, *, independent=False, recheck=None, listed=None
+        self,
+        bundle,
+        limit,
+        emit,
+        *,
+        independent=False,
+        recheck=None,
+        listed=None,
+        checkouts=None,
     ):
+        self.checkouts = checkouts
+        self.pins = {}
+        self.fields = {"id", "test", "bundle"}
+        if checkouts:
+            self.fields.update(("checkout", "head"))
         self.listed = listed
         self.recheck = None if independent else recheck
         self.passes = {}
@@ -98,7 +131,7 @@ class Admission:
                 not isinstance(items, list)
                 or not 1 <= len(items) <= 1024
                 or any(
-                    not isinstance(item, dict) or set(item) != {"id", "test", "bundle"}
+                    not isinstance(item, dict) or set(item) != self.fields
                     for item in items
                 )
             ):
@@ -125,6 +158,7 @@ class Admission:
         if set(event) == {"id", "withdraw"} and event["withdraw"] is True:
             for members in [self.pending, *(r[1] for r in self.running.values())]:
                 if members.pop(key, None) is not None:
+                    self.pins.pop(key, None)
                     return self.emit(id=key, status="withdrawn")
             return self.emit(id=key, status="absent")
         if key in self.seen:
@@ -132,7 +166,7 @@ class Admission:
         self.seen.add(key)
         name = event.get("test")
         if (
-            set(event) != {"id", "test", "bundle"}
+            set(event) != self.fields
             or not isinstance(name, str)
             or len(name) > 512
             or not re.fullmatch(r"[a-zA-Z_]\w*(?:(?:\.|::)\w+)*", name)
@@ -144,12 +178,39 @@ class Admission:
             return self.emit(id=key, test=name, status="unlisted")
         if hold:
             return self.emit(id=key, test=name, status="not-admitted")
+        if self.checkouts:
+            label, head = event["checkout"], event["head"]
+            if (
+                not isinstance(label, str)
+                or label not in self.checkouts
+                or not isinstance(head, str)
+                or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head)
+            ):
+                return self.emit(id=key, status="invalid")
+            self.pins[key] = self.checkouts[label], head
         for run, (names, members) in self.running.items():
             if not self.independent and name in names:
                 members[key] = name
                 return self.emit(id=key, status="joined", run=run)
         self.pending[key] = name
         self.emit(id=key, status="queued")
+
+    def check_members(self, members, *, final=False):
+        # Read each consumer checkout once at this boundary. A moved
+        # consumer cannot invalidate the bundle or cancel anybody else's work.
+        if not self.checkouts:
+            return
+        current = {}
+        for key in list(members):
+            root, head = self.pins[key]
+            if root not in current:
+                current[root] = checkout_head(root)
+            if current[root] != head:
+                del members[key]
+                del self.pins[key]
+                self.emit(id=key, status="stale" if current[root] else "inconclusive")
+            elif final:
+                del self.pins[key]
 
     def start(self):
         if self.independent:
@@ -162,6 +223,10 @@ class Admission:
             members = {k: v for k, v in self.pending.items() if v in selected}
         for k in members:
             del self.pending[k]
+        self.check_members(members)
+        if not members:
+            return None
+        names = list(dict.fromkeys(members.values()))
         run = next(self.ids)
         self.running[run] = (names, members)
         self.emit(run=run, status="admitted", tests=names, requests=list(members))
@@ -171,6 +236,7 @@ class Admission:
         self.disabled = True
         self.passes.clear()
         for key in self.pending:
+            self.pins.pop(key, None)
             self.emit(id=key, status="stale")
         self.pending.clear()
 
@@ -189,6 +255,7 @@ class Admission:
         if current != self.bundle:
             self.invalidate()
             return True
+        self.check_members(self.pending, final=True)
         for key, name in self.pending.items():
             self.emit(id=key, test=name, run=run, status="observed-pass", reused=True)
         self.pending.clear()
@@ -209,6 +276,7 @@ class Admission:
                 self.passes.clear()
                 self.recheck = None
         self.emit(run=run, status="finished", outcome=status, tests=names, **metrics)
+        self.check_members(members, final=True)
         for key, name in members.items():
             self.emit(id=key, test=name, run=run, status=status)
 
@@ -299,6 +367,7 @@ def serve(args):
         emit,
         independent=args.independent,
         listed=listed,
+        checkouts=getattr(args, "checkouts", None),
         recheck=(lambda: bundle_key(args)) if args.reuse_passes else None,
     )
 
@@ -350,7 +419,10 @@ def serve(args):
             while state.pending:
                 if state.reuse_pending() or len(state.running) >= args.jobs:
                     break
-                run, names = state.start()
+                selection = state.start()
+                if selection is None:
+                    continue
+                run, names = selection
                 if args.meter:
                     task = pool.submit(measured, args, bundle, names, started)
                 else:
@@ -370,6 +442,13 @@ if __name__ == "__main__":
         "--screen-names",
         action="store_true",
         help="isolate unlisted requests using libtest or reviewed C# cases",
+    )
+    p.add_argument(
+        "--follow",
+        nargs=2,
+        action="append",
+        metavar=("LABEL", "ROOT"),
+        help="require each request to follow a named checkout HEAD",
     )
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--limit", type=int, default=1)
@@ -392,6 +471,11 @@ if __name__ == "__main__":
         help="use a known bundle digest for routing, verify before running any test",
     )
     args = p.parse_args()
+    args.checkouts = {}
+    for label, folder in args.follow or []:
+        if label in args.checkouts or not re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", label):
+            p.error("supply distinct checkout labels")
+        args.checkouts[label] = Path(folder).absolute()
     if args.expected_bundle is not None and not re.fullmatch(
         r"[0-9a-f]{64}", args.expected_bundle
     ):
