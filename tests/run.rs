@@ -500,6 +500,40 @@ fn commit(repo: &Repo, tree: &str) {
 }
 
 #[test]
+fn check_report_tracks_the_selected_batch_even_on_failure() {
+    let repo = Repo::on_main();
+    declare(&repo);
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(repo.at(name)).unwrap()).unwrap()
+    };
+    assert!(check(&repo, "a/src", &["--report", "../../a.json", "--jobs", "2"]).0);
+    let a = read("a.json");
+    assert_eq!(a["schema"], 1);
+    assert_eq!(a["jobs"], 2);
+    assert!(a["elapsed_ms"].is_u64() && a["started_ms"].is_u64());
+    assert_eq!(a["checks"]["docs"]["passed"], true);
+    fs::write(repo.at("b/src/x"), "bad").unwrap();
+    assert!(!check(&repo, "b", &["--report", "../b.json"]).0);
+    let b = read("b.json");
+    let docs = &b["checks"]["docs"]["event"];
+    assert_eq!(docs["decision"], "reused");
+    assert!(docs["key"].is_string());
+    assert_eq!(docs["key"], a["checks"]["docs"]["event"]["key"]);
+    assert_eq!(b["checks"]["lint"]["passed"], false);
+    assert_eq!(b["checks"]["lint"]["event"]["status"], "fail");
+    assert!(check(&repo, "b", &["docs", "--shadow", "--report", "../s.json"]).0);
+    let shadow = read("s.json");
+    assert_eq!(shadow["shadow"], true);
+    assert_eq!(shadow["declared"], 2);
+    assert_eq!(shadow["checks"].as_object().unwrap().len(), 1);
+    assert_eq!(shadow["checks"]["docs"]["event"]["agreed"], true);
+    assert!(!check(&repo, "a", &["--report", "../a.json"]).0);
+    assert_eq!(read("a.json"), a);
+    assert!(!check(&repo, "a", &["--list", "--report", "../list.json"]).0);
+    assert!(!repo.at("list.json").exists());
+}
+
+#[test]
 fn check_runs_only_what_a_change_can_affect_in_any_checkout() {
     let repo = Repo::on_main();
     declare(&repo);
