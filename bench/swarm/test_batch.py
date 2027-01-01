@@ -19,6 +19,41 @@ class LandingTest(unittest.TestCase):
     def check(self, script, base="base"):
         return batch(self.root, base, self.heads, [sys.executable, "-c", script])
 
+    def test_format_is_read_once_for_private_checkouts(self):
+        for fmt in ("sha1", "sha256"):
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as temp:
+                source = Path(temp) / "with spaces"
+                source.mkdir()
+                git(source, "init", "-q", "--object-format=" + fmt)
+                fixture(source, "rust")
+                with patch("replay.git", wraps=git) as calls:
+                    result = batch(
+                        source,
+                        "base",
+                        self.heads,
+                        [
+                            sys.executable,
+                            "-c",
+                            """
+from pathlib import Path
+import subprocess, sys
+assert subprocess.check_output(["git", "rev-parse", "--show-object-format"],
+                               text=True).strip() == sys.argv[1]
+Path(".git/marker").touch(exist_ok=False)
+print("PASS")
+""",
+                            fmt,
+                        ],
+                    )
+                self.assertEqual(result["result"], "pass")
+                self.assertEqual(len(result["cases"]), 5)
+                probes = [
+                    c for c in calls.call_args_list if "--show-object-format" in c.args
+                ]
+                self.assertEqual(len(probes), 1)
+                self.assertIn("--git-path", probes[0].args)
+                self.assertFalse((source / ".git/marker").exists())
+
     def test_isolates_matching_failure_without_dropping_different_diagnostic(self):
         result = self.check("""from pathlib import Path
 if Path('caller.rs').read_text():

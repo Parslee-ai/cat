@@ -80,13 +80,13 @@ def first_failure(root, language, ids, trees):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
         repo = Path(tmp) / "repo"
-        borrow_objects(repo, root)
+        fmt = borrow_objects(repo, root)
         x, y, z = [combine(repo, base, h) for h in [a, b, c]]
         ab = combine(repo, x[0], b)
         bad = combine(repo, ab[0], c)
 
         def check(h):
-            return check_tree(repo, h, command, 120, False)
+            return check_tree(repo, h, command, 120, False, fmt=fmt)
 
         reports = list(pool.map(check, [base, x[0], y[0], z[0], bad[0]]))
         diagnostic = "E0080" if language == "rust" else "CS0020"

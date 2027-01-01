@@ -53,8 +53,8 @@ def audit(source, report, landing, command, timeout=120):
         return dict(result, status="changed")
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
-        borrow_objects(repo, source)
-        run = check_tree(repo, oid, command, timeout, report["objects"])
+        fmt = borrow_objects(repo, source)
+        run = check_tree(repo, oid, command, timeout, report["objects"], fmt=fmt)
     observed = run["verdict"]
     status = "consistent" if observed == expected else "disagreement"
     if observed in ("timeout", "unknown"):
