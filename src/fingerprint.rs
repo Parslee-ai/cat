@@ -319,6 +319,8 @@ fn untouched(_: &Path) -> Option<String> {
 /// is the first one in `PATH` that can be started.
 pub fn find_program(root: &Path, name: &str) -> Option<PathBuf> {
     let starts = |file: &PathBuf| {
+        #[cfg(all(test, unix))]
+        tests::PROBES.set(tests::PROBES.get() + 1);
         fs::metadata(file)
             .is_ok_and(|meta| meta.is_file() && (cfg!(not(unix)) || executable(&meta)))
     };
@@ -360,6 +362,72 @@ pub fn probe(root: &Path, line: &str) -> io::Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::{digest, name_matches};
+
+    #[cfg(unix)]
+    thread_local! {
+        pub(super) static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // Even a fully reused check must identify the command. Count actual PATH
+    // candidates, including misses, without mutating the test runner's PATH.
+    #[cfg(unix)]
+    #[test]
+    fn repeated_program_lookup_budget() {
+        use crate::{identify_in, Memo, Run};
+        use std::os::unix::fs::PermissionsExt;
+        use std::{env, fs, process};
+
+        const CHILD: &str = "CAT_TEST_LOOKUP_ROOT";
+        let Some(root) = env::var_os(CHILD) else {
+            let dir = env::temp_dir().join(format!("cat-lookups-{}", process::id()));
+            fs::create_dir(&dir).unwrap();
+            let bin = dir.join("bin");
+            fs::create_dir(&bin).unwrap();
+            let result = process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "fingerprint::tests::repeated_program_lookup_budget",
+                ])
+                .env(CHILD, &dir)
+                .env("PATH", env::join_paths([dir.join("empty"), bin]).unwrap())
+                .output()
+                .unwrap();
+            let ran = dir.join("checked").exists();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                ran && result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let tool = root.join("bin/analyzer");
+        fs::File::create_new(&tool).unwrap();
+        fs::write(&tool, "original").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let run = Run {
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "analyzer; missing; cd src; analyzer; missing; cd ..; ".repeat(64),
+            ],
+            ..Run::default()
+        };
+        let identify = || {
+            PROBES.set(0);
+            let id = identify_in(&run, &root, &Memo::new(), "").unwrap();
+            // sh, analyzer, missing and cd, each seeing at most two folders.
+            assert!((1..=8).contains(&PROBES.get()), "{} probes", PROBES.get());
+            assert!(id.program.contains_key("program `analyzer`"));
+            id.key
+        };
+        let first = identify();
+        assert_eq!(first, identify());
+        fs::write(&tool, "replaced").unwrap();
+        assert_ne!(first, identify());
+        fs::File::create_new(root.join("checked")).unwrap();
+    }
 
     #[test]
     fn existing_file_fingerprints_remain_reusable() {
