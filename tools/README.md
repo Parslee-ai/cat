@@ -359,6 +359,30 @@ startup, coordination and shutdown. Existing build servers and remote
 work need their own accounting. Repeat without metering to measure
 ordinary latency. Process startup can dominate a short test.
 
+For an opted-in synchronous host, use one `Waits` instance from
+[waits.py](waits.py) per trial. Use the same opaque label across all
+requests from a participant. For example, with tools on the import path,
+
+```python
+from waits import Waits
+
+meter = Waits(["author", "reviewer"])
+with meter.working("reviewer"):
+    inspect_patch()
+with meter.waiting("author"):
+    pending.result()
+print(meter.report())
+```
+
+Wrap only the time the participant cannot proceed. Mark concurrent useful
+work with `working` under that participant's label. On one host clock
+the report sums the union of waits per person minus that person's working
+intervals. It includes timeouts. Finish all callers before reporting.
+An unseen participant or unfinished interval prevents a report. The host
+must ensure every relevant interval was recorded. A blocked thread by
+itself cannot tell whether an agent is progressing elsewhere.
+[Compare two admission patterns](../bench/swarm/README.md#measure-synchronous-callers).
+
 ## Choose which pairs to check first
 
 When there is no proposed landing group yet, use a small speculative budget

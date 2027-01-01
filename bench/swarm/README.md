@@ -579,3 +579,40 @@ observations. Pass check names after the candidate to isolate a reusable
 subset. Report that separately from the whole command, including how many
 checks had to run. Use `git merge-base --independent` on the recorded tips
 and verify distinct trees before combining results across branches.
+
+## Measure synchronous callers
+
+Use four trusted, compatible, order-independent tests in an immutable
+bundle. In a JSON file map local caller labels to the exact test names
+each requires. Replace these examples with the actual names.
+
+```json
+{"one":["a","b"],"two":["b","c"],"three":["c","d"],"four":["d","a"]}
+```
+
+From the repository root, run both commands on the same inputs. For C#
+substitute `csharp`, the bundle directory and its relative test DLL name.
+Use only single-case methods in this driver.
+
+```sh
+python3 bench/swarm/callers.py rust /path/to/bundle suite selections.json
+python3 bench/swarm/callers.py rust /path/to/bundle suite selections.json --together
+```
+
+All requests are ready before dispatch. Both arms have two slots, a limit
+of four tests per process and normal in-flight sharing. The first sends a
+ready list per caller. The second submits one list immediately. Never delay
+a ready request to gather more work. Combining requires permission to share
+one observation and one process across the entire selection. Keep independent
+checks separate. The worker verifies exact test execution. A missing or
+unsuccessful receipt aborts the comparison. Record that failure and investigate
+it before comparing times.
+
+Each caller thread waits for its own results. Follow `requests` to `receipts`
+to find each physical run. Check the bundle and full inventory across arms
+and run an independent audit. Compare `blocked_ns` across callers separately
+from `elapsed` and `child_cpu` in seconds. The latter include worker startup
+and shutdown. Child CPU excludes the host driver and external services.
+Preserve the selection file with the report. It contains local names.
+Randomize paired order and disclose skipped or failed trials. See the
+[observed variation](../../docs/swarm-results.md#waiting-for-overlapping-test-selections).
