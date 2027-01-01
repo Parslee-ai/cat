@@ -95,6 +95,31 @@ These are scripted callers on private test artifacts. Independently arriving
 lines may still split. Grouping can spread one failure to every caller.
 Use this only for compatible tests. The default remains one name per process.
 
+## When C# methods have data rows
+
+Two callers each needed ten cases across three methods. Seven cases
+overlapped. With a [reviewed case list](../tools/README.md#join-test-requests-before-admission)
+the worker ran 13 cases in one VSTest process instead of 20 in two.
+Every selected row had to match its method, ID, execution and display name.
+
+[Four paired trials](swarm-cases.csv) used the same private assembly on
+one busy Mac, reversing order twice. The baseline ran two standalone
+`exact.py` commands concurrently with separate inventories. The worker had
+two slots and a limit of four methods. It received both selections together
+and checked the entire 1.3 GB bundle at startup and around execution.
+The standalone commands checked the assembly digest and case identities.
+Totals include launch and shutdown.
+
+| Cost | Parallel | Shared | Change |
+| --- | ---: | ---: | ---: |
+| Elapsed | 125.11 s | 138.38 s | +10.6% |
+| CPU | 222.47 s | 127.22 s | -42.8% |
+
+The worker saved CPU. Parallel execution finished sooner overall.
+Keep parallel execution for latency-sensitive checks under these conditions.
+Combining selections manually may already remove the overlap. Keep independent
+checks separate and exclude tests with unverified external inputs.
+
 ## What would establish higher productivity?
 
 Use the [pilot criteria](swarm.md#goal) separately for Rust and C#. Compare

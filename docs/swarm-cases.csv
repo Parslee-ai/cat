@@ -1,0 +1,9 @@
+pair,order,mode,cases_executed,elapsed_seconds,cpu_seconds
+1,1,shared,13,28.138984,29.831322
+1,2,parallel,20,25.293548,52.57146
+2,1,parallel,20,24.054422,52.69507
+2,2,shared,13,35.229815,31.356594
+3,1,parallel,20,40.896764,58.897972
+3,2,shared,13,37.534579,33.319243
+4,1,shared,13,37.476713,32.716845
+4,2,parallel,20,34.866914,58.309806

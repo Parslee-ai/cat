@@ -116,14 +116,37 @@ python3 tools/admit.py csharp /tmp/my-release Tests.dll --jobs 2 --limit 4
 Keep stdin open and continuously read stdout. Both carry one JSON object per
 line. The host must verify that the bundle corresponds to each caller's
 requested build. Use the digest from the initial `ready` message only after
-that verification. Submit an exact non-parameterized test name for each
-unique request ID. For example, replace BUNDLE with the digest.
+that verification. By default submit one exact non-parameterized test name
+per unique request ID. For example, replace BUNDLE with the digest.
 
 ```json
 {"id":"one","bundle":"BUNDLE","test":"tests::price"}
 {"id":"two","bundle":"BUNDLE","test":"tests::price"}
 {"id":"one","withdraw":true}
 ```
+
+For C# methods with stable data rows, put a [reviewed case
+inventory](../README.md#reuse-completed-c-test-groups-on-a-retry) inside
+the immutable bundle and start the worker with
+
+```sh
+python3 tools/admit.py csharp /tmp/my-release Tests.dll --cases cases.json --limit 4
+```
+
+Request each fully qualified method once per consumer. The limit counts
+methods. Every selected method must have all its reviewed rows in the
+fresh TRX. A missing case, changed ID or mismatched label prevents every
+caller in that run from receiving a pass. A worker can select a subset
+of methods from the inventory. The standalone checker still requires
+exactly the methods listed. The worker binds both relative paths and the
+bundle contents to the advertised key.
+
+CAT checks the TRX against the inventory. Verify input coverage separately.
+A test can read the original build checkout via a compiled source path
+such as C# `CallerFilePath`, even when its DLL runs in a private copy.
+Keep tests with external reads out of sharing unless the host can establish
+identical, immutable inputs for every consumer. Verify the full gate
+independently.
 
 If multiple selections are **already ready**, the host can send one line
 before any of those requests takes a free slot. For example, two callers

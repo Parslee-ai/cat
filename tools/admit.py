@@ -15,6 +15,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "swarm"))
 from cohort import cpu, digest, execute  # noqa: E402
+import exact  # noqa: E402
 
 
 def fingerprint(root):
@@ -132,23 +133,39 @@ class Admission:
             self.emit(id=key, test=name, run=run, status=status)
 
 
+def bundle_key(args):
+    tree = fingerprint(args.root)
+    if args.cases is None:
+        return tree
+    # A bundle can hold several assemblies and inventories. Bind the
+    # selection as well as the contents to the worker's advertised key.
+    identity = [tree, str(args.artifact), str(args.cases)]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def verify(args, bundle, names):
-    if fingerprint(args.root) != bundle:
+    if bundle_key(args) != bundle:
         return "stale"
+    artifact = args.root / args.artifact
     try:
-        execute(
-            args.language,
-            args.root / args.artifact,
-            names,
-            time.monotonic(),
-            args.timeout,
-        )
-        result = "observed-pass"
+        if args.cases is None:
+            execute(args.language, artifact, names, time.monotonic(), args.timeout)
+            result = "observed-pass"
+        else:
+            cases = exact.case_inventory(
+                args.root / args.cases, artifact, names, subset=True
+            )
+            rows = exact.execute("csharp", artifact, names, args.timeout, cases)
+            if sorted(name for name, _ in rows) != sorted(
+                name for name, _ in cases.values()
+            ):
+                raise ValueError("missing or unexpected cases")
+            result = "observed-pass" if all(ok for _, ok in rows) else "nonzero"
     except subprocess.CalledProcessError:
         result = "nonzero"
     except Exception:
         result = "inconclusive"
-    return result if fingerprint(args.root) == bundle else "stale"
+    return result if bundle_key(args) == bundle else "stale"
 
 
 def measured(args, bundle, names, started):
@@ -185,7 +202,7 @@ def available(events, limit):
 
 def serve(args):
     started = time.monotonic()
-    bundle = fingerprint(args.root)
+    bundle = bundle_key(args)
     events = queue.Queue()
 
     def emit(**fields):
@@ -250,6 +267,9 @@ if __name__ == "__main__":
     p.add_argument("language", choices=["rust", "csharp"])
     p.add_argument("root", type=Path)
     p.add_argument("artifact", type=Path)
+    p.add_argument(
+        "--cases", type=Path, help="reviewed C# inventory relative to the bundle"
+    )
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--limit", type=int, default=1)
     p.add_argument("--timeout", type=int, default=120)
@@ -265,6 +285,13 @@ if __name__ == "__main__":
     if args.independent and args.limit != 1:
         p.error("independent requests require --limit 1")
     args.root = args.root.resolve(strict=True)
+    if args.cases is not None and (
+        args.language != "csharp"
+        or args.cases.is_absolute()
+        or ".." in args.cases.parts
+        or not (args.root / args.cases).is_file()
+    ):
+        p.error("--cases requires a C# inventory inside the bundle")
     if (
         args.artifact.is_absolute()
         or ".." in args.artifact.parts

@@ -135,6 +135,12 @@ data, repeated IDs, changing labels, skips or incompatible test isolation.
 The check rejects mismatches. It never authorizes a partial group or
 a whole gate based on matching totals.
 
+When several callers need overlapping methods at once, the
+[shared worker](tools/README.md#join-test-requests-before-admission)
+accepts the same inventory inside its bundle. Each selected method
+requires every listed case. Tests reading a build checkout through
+`CallerFilePath` can still depend on files outside the copied bundle.
+
 **Finding the inputs.** On macOS, let CAT write the entry:
 
 ```sh
