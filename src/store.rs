@@ -65,6 +65,10 @@ impl Store {
         self.root.join("results").join(key)
     }
 
+    pub fn has_record(&self, key: &str) -> bool {
+        self.dir(key).join("record.json").is_file()
+    }
+
     /// A record that cannot be read or has another schema is no record.
     pub fn get(&self, key: &str) -> Option<Record> {
         let bytes = fs::read(self.dir(key).join("record.json")).ok()?;

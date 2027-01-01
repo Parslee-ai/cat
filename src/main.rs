@@ -545,7 +545,15 @@ fn answered(
         Err(std::fs::TryLockError::Error(_)) => return Ok(None),
     };
     event.waited_ms = start.elapsed().as_millis() as u64;
-    Ok(under_lock(run, store, root, key, position, event))
+    Ok(under_lock(
+        run,
+        store,
+        root,
+        key,
+        position,
+        event,
+        &Memo::new(),
+    ))
 }
 
 /// The batch has moved to the worktree root, so its Git prefix is empty.
@@ -556,10 +564,12 @@ fn under_lock(
     key: &str,
     position: u64,
     mut event: Event,
+    fresh: &Memo,
 ) -> Option<Event> {
     let record = store.get(key)?;
     if record.validity == Validity::Invalid
-        || identify_in(run, root, &Memo::new(), "").ok()?.key != key
+        || (run.outputs.is_empty() && !record.outputs.is_empty())
+        || identify_in(run, root, fresh, "").ok()?.key != key
         || store.ran_since(&run.check, position).ok()?
     {
         return None;

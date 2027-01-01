@@ -517,3 +517,21 @@ A tie is late. For a two-sided warning, both directed results must be
 `early` to credit both participants. Count the interaction once. Validate
 the underlying failure separately. This helper does no messaging and
 cannot authenticate an author or approve a change.
+
+### Measure the check path used by local CI
+
+Use a disposable, trusted checkout with output-free checks. Both binaries can
+execute its commands. Build both with the same release settings. With Python
+3.11 or newer, run this on each pinned tip:
+
+```sh
+python3 bench/swarm/benchmark_check_cli.py /path/to/checkout /path/to/baseline /path/to/candidate --pairs 4
+```
+
+The baseline primes a private store. Each timed CLI process gets a separate
+copy, with launch and reporting included in the clock. Order alternates.
+The comparison stops on different pass decisions, keys, statuses or unknown
+observations. Pass check names after the candidate to isolate a reusable
+subset. Report that separately from the whole command, including how many
+checks had to run. Use `git merge-base --independent` on the recorded tips
+and verify distinct trees before combining results across branches.

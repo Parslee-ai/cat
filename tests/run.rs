@@ -1208,3 +1208,60 @@ fn a_reader_that_leaves_early_does_not_crash_a_report() {
         assert!(out.status.success(), "{args:?}: {error}");
     }
 }
+
+#[test]
+fn parallel_hits_share_a_fresh_probe_and_reject_a_changed_answer() {
+    let repo = Repo::new();
+    fs::write(
+        repo.at("a/probe"),
+        r#"
+echo probe >> ../calls
+if test -f ../change && test "$(wc -l < ../calls)" -ge 2; then echo two; else echo one; fi
+"#,
+    )
+    .unwrap();
+    let mut config = String::new();
+    for name in ["first", "second", "third"] {
+        config.push_str(&format!(
+            r#"
+[check.{name}]
+run = "echo ran >> ../runs"
+in = ["src/*"]
+tools = ["sh probe"]
+"#
+        ));
+    }
+    fs::write(repo.at("a/cat.toml"), config).unwrap();
+    let batch = || {
+        repo.tool("a")
+            .args(["check", "--jobs", "2"])
+            .output()
+            .unwrap()
+    };
+    assert!(batch().status.success());
+    fs::write(repo.at("calls"), "").unwrap();
+    let warm = batch();
+    assert!(warm.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&warm.stdout)
+            .matches("pass  reused")
+            .count(),
+        3
+    );
+    assert_eq!(
+        fs::read_to_string(repo.at("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    fs::write(repo.at("calls"), "").unwrap();
+    fs::write(repo.at("change"), "").unwrap();
+    let changed = batch();
+    assert!(changed.status.success());
+    assert!(!String::from_utf8_lossy(&changed.stdout).contains("pass  reused"));
+    assert_eq!(
+        fs::read_to_string(repo.at("runs")).unwrap().lines().count(),
+        6
+    );
+}
