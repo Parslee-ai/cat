@@ -430,14 +430,14 @@ fn escape(text: &str) -> String {
 
 /// Tells MSBuild what to leave out, changing nothing in the project itself.
 /// Its output is as deep as `bin/Debug/net`, for tests that look upwards.
-fn targets(plan: &Plan) -> String {
+fn targets(plan: &Plan, generation: &str) -> String {
     let project = escape(&plan.project.to_string_lossy());
     let mut text = format!(
         "<Project>\n  <PropertyGroup Condition=\"'$(MSBuildProjectFullPath)' == '{project}'\">\n\
-         \x20   <IntermediateOutputPath>obj/cat/obj/</IntermediateOutputPath>\n\
+         \x20   <CatSlicedBuild>true</CatSlicedBuild>\n    <IntermediateOutputPath>obj/cat/obj/</IntermediateOutputPath>\n\
          \x20   <OutDir>obj/cat/bin/</OutDir>\n  </PropertyGroup>\n\
          \x20 <Target Name=\"CatSlice\" BeforeTargets=\"BeforeBuild\" \
-         Condition=\"'$(MSBuildProjectFullPath)' == '{project}'\">\n    <ItemGroup>\n"
+         Condition=\"'$(MSBuildProjectFullPath)' == '{project}'\">\n    <Error Condition=\"'$(CatSliceGeneration)' != '{generation}'\" Text=\"CAT_SLICE_GUARD_MISSING\" />\n    <ItemGroup>\n"
     );
     // One list: MSBuild goes through every file again for each `Remove`.
     let left_out: Vec<String> = plan
@@ -571,14 +571,48 @@ fn forget_other_contents(plan: &Plan, folder: &Path) -> io::Result<()> {
     fs::write(record, kept)
 }
 
+// SDK projects import obj/<project>.csproj.*.targets even for --no-build.
+// Publish before compiling, including for slices that fail. A build that
+// started earlier cannot acknowledge a generation it never imported.
+fn guard(plan: &Plan, folder: &Path) -> io::Result<String> {
+    let name = plan.project.file_name().unwrap().to_string_lossy();
+    let path = plan.folder.join("obj").join(format!("{name}.cat.targets"));
+    let template = include_str!("slice_guard.targets");
+    let (prefix, suffix) = template.split_once("@GENERATION@").unwrap();
+    match fs::read_to_string(&path) {
+        Ok(previous) if !previous.starts_with(prefix) || !previous.ends_with(suffix) => {
+            return Err(io::Error::other("unexpected contents in CAT guard file"));
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let epoch = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let generation = format!("{}-{}", std::process::id(), epoch.as_nanos());
+    let tmp = folder.join(format!("guard-{generation}.tmp"));
+    let mut file = fs::File::create_new(&tmp)?;
+    write!(file, "{prefix}{generation}{suffix}")?;
+    // An import with a new timestamp would force even an unchanged ordinary
+    // test project to recompile. The guard affects admission only.
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))?;
+    drop(file);
+    fs::rename(tmp, path)?;
+    Ok(generation)
+}
+
 fn run(command: &[String], plan: &Plan, folder: &Path) -> Result<Outcome, String> {
+    let generation = match guard(plan, folder) {
+        Ok(generation) => generation,
+        Err(e) => return Ok(Outcome::Doubt(format!("cannot prepare slice guard: {e}"))),
+    };
     if let Err(e) = forget_other_contents(plan, folder) {
         return Ok(Outcome::Doubt(format!("{}: {e}", folder.display())));
     }
     // Every project reads this file, and would be compiled again if it were
     // newer than its output. MSBuild notices a changed list by itself.
     let written = fs::File::create(folder.join("slice.targets")).and_then(|mut file| {
-        file.write_all(targets(plan).as_bytes())?;
+        file.write_all(targets(plan, &generation).as_bytes())?;
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
     });
     if let Err(e) = written {
@@ -612,7 +646,9 @@ fn run(command: &[String], plan: &Plan, folder: &Path) -> Result<Outcome, String
         ran |= ["Passed!  -", "Failed!  -", "Skipped! -"]
             .iter()
             .any(|summary| line.contains(summary));
-        if line.contains("No test matches") || line.contains("No test is available") {
+        if line.contains("CAT_SLICE_GUARD_MISSING") {
+            doubt = Some("this project does not import the CAT guard");
+        } else if line.contains("No test matches") || line.contains("No test is available") {
             doubt = Some("it found no tests");
         } else if doubt.is_none() && blames_slice(&line, plan) {
             doubt = Some("the errors may come from leaving files out");
