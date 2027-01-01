@@ -68,8 +68,10 @@ can't read, such as loops and substitutions. It can't see inside a script.
 
 The agent is told what was added, and that a narrowed pass covers only those
 tests. The hook makes no permission decision. Permission rules see the new command, so a
-rule allowing `dotnet test` needs one for `cat-tool slice -- dotnet test` too. To
-run a command as written, put `CAT_TOOL_HOOK=off` in front of it.
+rule allowing `dotnet test` needs one for `cat-tool slice -- dotnet test` too. In
+auto mode, other calls sent in the same turn as a changed command can be refused
+once, and must be sent again. To run a command as written, put
+`CAT_TOOL_HOOK=off` in front of it.
 
 ## A repository's checks
 

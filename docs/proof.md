@@ -356,6 +356,47 @@ agents, none of which asked for it. One of them waited 11 minutes for the first
 to finish. That is at most 5.6 hours of building avoided: some of those checkouts
 might have rebuilt less. These reuses were not checked against a real build.
 
+### Agents at work, 31 December 2026 to 1 January 2027
+
+Repository A's local gate has used `cat-tool check` on the Mac that its agents
+share. This is their own work, from CAT's log, and not a replay. Checks logged together in
+one checkout were taken as one run: 46 runs of at least 90 of the 103 checks, in 16
+checkouts, from 13:24 UTC on 31 December to 15:21 UTC on 1 January. Runs near a
+command of the two agents that build CAT naming that checkout were left out.
+
+| | With CAT, from its log | Estimated without |
+| --- | --- | --- |
+| 31 runs in which all 103 checks passed: median | **53 s** | 155 s |
+| their 90th percentile | 106 s | 181 s |
+| their slowest | 137 s | 236 s |
+| All 46 runs: median | 59 s | 153 s |
+| added up | 53 min | 119 min |
+
+- **With CAT** is from the first logged check to the end of the last. CAT's start,
+  and its work before the first check and after the last, are not in it.
+- **Estimated** takes what each reused check took when it last ran, longest
+  first, four at once.
+- **Reused:** 64% of the checks. 2,534 of these 3,016 reuses were of a pass that only other
+  checkouts had run. Two of the 46 runs gained nothing. One was the first
+  after an update of CAT, which reuses nothing older.
+- **Wrong reuse: none found.** On two nights every check also ran for real. In 77
+  cases there was a pass to compare with, and all agreed. No logged
+  inputs both passed and failed. But one fault could hide this: until 1 January, a check that
+  failed once and passed when CAT ran it again was reported as a pass (#78).
+- **What a reviewer corrected:** the first version of this table read the log's times as
+  ends and not starts, and was 2 s too kind to CAT at the median.
+- **A setback:** on 1 January a build that reads what scripts start made a run that
+  reuses everything take 15 s instead of 2. It was in use for about 45 minutes. It now
+  takes about 3.5 s (#83).
+- **What this is not:** the checks are only a part of that gate, one repository
+  and one day. It does not show that agents finish more work.
+
+`cat-tool hook` has been on for the Claude sessions of this Mac since 13:45 UTC on
+1 January. Two hours later it had not yet met a test it could narrow. There is no
+saving to report from it. It has a cost: in Claude Code's auto mode, calls sent in
+the same turn as a rewritten command were refused once and had to be sent again. Of 290
+earlier commands that it would rewrite, 27 shared their turn.
+
 ## Left out
 
 Seven checks of A and one of B: they failed in a scratch copy, ran past the time
