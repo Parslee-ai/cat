@@ -489,7 +489,17 @@ required gate receipt. Compare later independent results and revert to
 When you already trust a successful CAT CI run and its exact source,
 retrieve its binary for a local experiment. This is optional. It needs
 the GitHub CLI with read access. Choose the full commit ID independently.
-For a pull request use the tested merge commit from the checkout step.
+For a main commit, check for its existing build before requesting a slot.
+
+```sh
+python3 tools/ci_build.py --commit "$TESTED_COMMIT" --out ./candidate
+```
+
+This looks up the single push to main for that exact commit. If it is
+still running, the command exits nonzero with a link. Retry after success.
+No local build is queued and nothing is downloaded from a pending run.
+
+For a pull request specify the run and use the tested merge commit from the checkout step.
 The PR tip alone cannot identify it.
 
 ```sh

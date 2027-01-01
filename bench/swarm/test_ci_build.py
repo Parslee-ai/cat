@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -56,6 +57,33 @@ class BuildTest(unittest.TestCase):
             size_in_bytes=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest()
         )
         return data
+
+    def test_find_exact_main_build(self):
+        run = dict(self.run, event="push", head_branch="main", head_sha=self.commit)
+        def lookup(*runs):
+            data = dict(total_count=len(runs), workflow_runs=runs)
+            with patch.object(ci, "api", return_value=json.dumps(data)) as api:
+                result = ci.main_run(self.commit)
+                api.assert_called_once_with(
+                    f"workflows/test.yml/runs?event=push&branch=main&head_sha={self.commit}"
+                )
+                return result
+
+        self.assertEqual(lookup(run), run)
+        for runs in [(), (run, run), (self.run,)]:
+            with self.assertRaises(ValueError):
+                lookup(*runs)
+        for change in [
+            dict(event="pull_request"), dict(head_sha="c" * 40),
+            dict(head_branch="topic"), dict(head_repository=dict(id=8)),
+            dict(path="other"), dict(run_attempt=2),
+        ]:
+            with self.assertRaises(ValueError):
+                lookup(dict(run, **change))
+        with self.assertRaisesRegex(SystemExit, "pending.*runs/5"):
+            lookup(dict(run, status="in_progress", conclusion=None))
+        with self.assertRaises(ValueError):
+            ci.candidate(lookup(dict(run, conclusion="failure")), [], 5, self.name)
 
     def test_checkout_is_distinct_from_pr_tip(self):
         item = ci.candidate(self.run, [self.item], 5, self.name)
