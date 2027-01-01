@@ -51,7 +51,9 @@ class BuildOnce(unittest.TestCase):
 }
 """)
 
-    def invoke(self, names, code, command=BUILD, pins=None, pr=None, queue=None):
+    def invoke(
+        self, names, code, command=BUILD, pins=None, pr=None, queue=None, screen=False
+    ):
         requests = [dict(id=str(i), tests=[n]) for i, n in enumerate(names)]
         for item, pin in zip(requests, pins or []):
             item.update(pin)
@@ -66,6 +68,7 @@ class BuildOnce(unittest.TestCase):
                 "requests",
                 *(["--follow", "."] if pins else []),
                 *(["--open-pr", pr] if pr else []),
+                *(["--screen-pr"] if screen else []),
                 *(
                     ["--queue", json.dumps([sys.executable, "-c", queue])]
                     if queue
@@ -220,6 +223,71 @@ gh.write_text(gh.read_text().replace("open", "closed"))
         self.assertEqual(rows[0]["status"], "stale")
         self.assertEqual((self.root / "reads").read_text().splitlines(), ["read"])
         self.assertFalse((self.root / "count").exists())
+
+    def test_screen_expired_batch_never_launches_queue(self):
+        pin = dict(pr_head="a" * 40)
+        for state, current in [("closed", "a"), ("open", "b")]:
+            self.github(state, current * 40)
+            rows = self.invoke(
+                ["isolated"] * 2,
+                2,
+                pins=[pin, pin],
+                pr="org/app/12",
+                queue="open('queued','w').close()",
+                screen=True,
+            )
+            self.assertEqual([r["status"] for r in rows], ["stale", "stale"])
+            self.assertEqual([r["id"] for r in rows], ["0", "1"])
+            self.assertFalse((self.root / "queued").exists())
+        self.assertEqual((self.root / "reads").read_text().splitlines(), ["read"] * 2)
+
+    def test_screen_never_grants_admission(self):
+        self.github()
+        close = """
+from pathlib import Path
+gh = Path("gh")
+gh.write_text(gh.read_text().replace("open", "closed"))
+"""
+        rows = self.invoke(
+            ["isolated"],
+            2,
+            pins=[dict(pr_head="a" * 40)],
+            pr="org/app/12",
+            queue=close + LAUNCH,
+            screen=True,
+        )
+        self.assertEqual(rows[0]["status"], "stale")
+        self.assertFalse((self.root / "count").exists())
+        self.assertEqual((self.root / "reads").read_text().splitlines(), ["read"] * 2)
+
+    def test_unavailable_screen_retries_at_dispatch(self):
+        self.github()
+        gh = self.root / "gh"
+        gh.write_text(
+            gh.read_text().replace("echo read", "test -e held || exit 1\necho read")
+        )
+        rows = self.invoke(
+            ["isolated"],
+            0,
+            pins=[dict(pr_head="a" * 40)],
+            pr="org/app/12",
+            queue=LAUNCH,
+            screen=True,
+        )
+        self.assertEqual(rows[0]["status"], "observed-pass")
+
+    def test_fixed_request_skips_extra_network_read_and_keeps_failure(self):
+        self.github("closed")
+        rows = self.invoke(
+            ["isolated", "broken"],
+            2,
+            pins=[dict(pr_head="a" * 40), {}],
+            pr="org/app/12",
+            queue=LAUNCH,
+            screen=True,
+        )
+        self.assertEqual([r["status"] for r in rows], ["stale", "failed"])
+        self.assertEqual((self.root / "reads").read_text().splitlines(), ["read"])
 
     def test_queue_cannot_mask_failed_compilation(self):
         ignore_failure = "import subprocess, sys; subprocess.run(sys.argv[1:])"

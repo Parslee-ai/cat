@@ -820,19 +820,38 @@ python3 "$CAT_TOOLS/build_once.py" rust build-out suite ready.json --open-pr own
   rustc --test lib.rs -o build-out/suite
 ```
 
-One GitHub CLI read serves the entire batch. Use one PR and one author
+By default one GitHub CLI read serves the entire batch. Use one PR and one author
 commit per batch. A closed PR or changed head returns `stale`. An unavailable
 or inconsistent response returns `inconclusive`. Both exit 2 even if a
 fixed reviewer passes. Read every row for failures. If no caller remains,
 the compiler never starts. Without this option CAT makes no GitHub request.
 
-The check is for dispatch only. It adds a network round trip, including
+The dispatch check adds a network round trip, including
 for mixed batches, with a ten-second timeout. Use it for expensive builds.
 It cannot detect later movement in a nested queue or while tests run.
 Keep the frozen source, independent gates and final PR and merge-tree
 checks. With `--follow`, CAT rechecks the remaining callers' local
 branch and merge pins after the network read, even when the PR closed. Never
 infer permission to drop a historical check from its association with a PR.
+
+### Avoid queuing an expired preview
+
+For a long queue, add `--screen-pr` alongside `--queue` and `--open-pr`
+when callers want the preview to expire as soon as CAT observes closure
+or a different head. A reopened PR then needs a new request. The default
+remains one read at dispatch.
+
+After local checks, if every remaining request has a `pr_head`, CAT makes
+one extra GitHub read before asking for a slot. A confirmed mismatch or
+closure returns `stale` for each remaining caller and exits 2 without
+invoking the queue. Otherwise CAT submits normally, even if GitHub could
+not answer. Dispatch always checks again before building. A fixed request
+that still needs the slot avoids the extra read for the entire batch.
+
+Use this only when avoiding a queue entry is worth a second network
+request for current work. It cannot remove an existing ticket. A preview
+that expires during the wait still needs the dispatch check. The dispatch
+check alone already avoids compilation in that case.
 
 ### Recheck the merge when a build slot opens
 
