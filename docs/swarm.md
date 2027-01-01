@@ -191,3 +191,29 @@ and the separate proposals for [sharing concurrent builds](https://github.com/an
 and [portable results](https://github.com/anomalyco/blood/issues/6522).
 Its [benchmarks](https://github.com/anomalyco/blood-benchmarks) measure specific
 operations. This pilot asks whether a group benefits on existing code.
+
+## Independent review of shared results
+
+A second agent evaluated the macOS ARM64 artifact from
+[main at aaa0a46](https://github.com/Parslee-ai/cat/actions/runs/53119189167)
+for possible use in place of an older CAT build. The reviewer chose ten
+Rust checks and three C# slice checks. The producer submitted both sets
+of requests to the worker in a replay. Five Rust checks and all three
+slice checks matched earlier complete groups. Five additional Rust checks
+ran fresh. That required 13 physical test executions for 21 requests,
+excluding the unchanged independent gate.
+
+The reviewer verified the binary hash, matched each result to its
+original run and checked the separate clean Cargo and .NET gates on
+macOS and Linux. Both selections were accepted for that artifact.
+The slice checks use a Rust harness to drive real .NET builds and tests.
+One Rust check was added to the review bundle after that build. It edits
+a passing input to fail without changing its length or modification time.
+It now runs as `equal_size_preserved_mtime_cannot_hide_a_failure` in
+`tests/run.rs`.
+
+This was a prepared review. The producer knew the requested groups before
+submitting them. It demonstrates that another participant can audit and
+accept the evidence. It does not measure natural overlap, agent wait,
+installation or throughput. Count the artifact decision once, even when
+several selection receipts support it.
