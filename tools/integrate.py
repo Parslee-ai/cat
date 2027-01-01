@@ -25,6 +25,7 @@ def observe(
     stop_on_conflict=False,
     control_policy="fresh",
     control_input=(),
+    follow_base=False,
 ):
     """Emit one JSON replacement per state change. Never queue obsolete snapshots."""
     previous = None
@@ -67,6 +68,7 @@ def observe(
                     objects=objects,
                     timeout=timeout,
                     history=history,
+                    follow_base=follow_base,
                     stop_on_conflict=stop_on_conflict,
                 )
                 if scope != inputs():
@@ -84,9 +86,9 @@ def observe(
                 )
                 previous = live
             else:
-                previous = (
-                    [result["base"], *result["heads"]] if result["current"] else None
-                )
+                previous = None
+                if result["current"]:
+                    previous = result.get("tracked", [result["base"], *result["heads"]])
                 yield dict(refs=refs, **result)
         if watch is None:
             return
@@ -98,6 +100,11 @@ def main():
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", dest="heads", action="append", required=True)
+    parser.add_argument(
+        "--follow-base",
+        action="store_true",
+        help="keep checking a surviving branch against changes already on the base",
+    )
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument(
         "--stop-on-conflict",
@@ -117,10 +124,12 @@ def main():
         args.command = args.command[1:]
     if (
         not args.command
-        or not 2 <= len(args.heads) <= 8
+        or not (1 if args.follow_base else 2) <= len(args.heads) <= 8
         or min(args.jobs, args.timeout) < 1
     ):
-        parser.error("supply two to eight heads, positive limits and a trusted oracle")
+        parser.error(
+            "supply two to eight heads (one allowed with --follow-base), positive limits and a trusted oracle"
+        )
     if args.watch is not None and args.watch < 1:
         parser.error("watch interval must be at least one second")
     if args.control_policy != "fresh" and (not args.watch or not args.control_input):

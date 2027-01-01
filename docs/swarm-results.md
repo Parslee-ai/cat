@@ -822,3 +822,28 @@ The queue tests above simulate a surviving launcher at two points,
 before dispatch and during a PR lookup. They also require an expired
 preview's rejection to survive a failed build for a fixed reviewer.
 Exit 2 still means incomplete evidence.
+
+## When one branch remains
+
+[Follow main after another change lands](../tools/README.md#when-another-change-lands-first).
+Five historical interaction cases used targeted source checks developed
+after the incidents. With only the last topic and its actual landing parent
+as inputs, CAT reproduced all four Rust interactions and the C# interaction
+twice each. A fresh check on each exact landing matched the prediction.
+The two C# pull requests were never open together. These replays establish
+neither general detection rates nor early delivery.
+
+For a controlled compiler comparison, use the two independent source edits
+`api` and `other` in [the fixture](../bench/swarm/fixture.py). Run a batch
+with both edits, then fast-forward the base to the API edit. On that second
+round the fork, new main and topic are the same three controls as before.
+For both Rust and C#, fresh and audit policies each ran four compiler checks.
+Opt-in reuse ran one, always the combination. Replacing the other edit with
+the incompatible caller required all five checks under every policy. Each
+combined error repeated and the controls passed. No elapsed speedup is
+claimed. In a single trial the passing Rust case took 0.96 seconds fresh
+and 1.00 with reuse. The corresponding C# case took 1.40 and 0.88 seconds.
+
+The launch count regression runs in `test_history` with a cheap source
+check. The compiler measurements above used the fixture's real compilers
+in a separate run. Never reuse a control across different check inputs.

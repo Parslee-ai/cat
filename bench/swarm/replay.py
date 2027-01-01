@@ -152,6 +152,7 @@ def batch(
     objects=False,
     history=None,
     stop_on_conflict=False,
+    follow_base=False,
 ):
     """Check a proposed landing order, with independent controls on the same base."""
     start = time.monotonic()
@@ -176,7 +177,10 @@ def batch(
 
     pinned = pin()
     base, *heads = pinned
-    if not 2 <= len(heads) <= 8 or len(set(pinned)) != len(pinned):
+    if follow_base:
+        if not 1 <= len(heads) <= 8 or len(set(heads)) != len(heads):
+            raise ValueError("supply one to eight distinct heads")
+    elif not 2 <= len(heads) <= 8 or len(set(pinned)) != len(pinned):
         raise ValueError("supply two to eight distinct heads different from base")
     if jobs < 1 or timeout <= 0 or not command:
         raise ValueError("positive jobs and timeout and an oracle command required")
@@ -184,11 +188,38 @@ def batch(
     with tempfile.TemporaryDirectory() as root:
         repo = Path(root) / "scratch"
         fmt = borrow_objects(repo, source)
+        remaining = []
         for head in heads:
-            # An already included head is itself the unique best common
-            # ancestor. A disconnected history still fails the command.
-            if git(repo, "merge-base", base, head).stdout.strip() == head:
-                raise ValueError("head already included in the proposed base")
+            # Only ancestry proves that this exact tip is already included.
+            forks = git(repo, "merge-base", "--all", base, head).stdout.splitlines()
+            if forks == [head]:
+                if not follow_base:
+                    raise ValueError("head already included in the proposed base")
+            else:
+                remaining.append((head, forks))
+        if follow_base:
+            report["tracked"] = pinned
+            heads = [head for head, _ in remaining]
+            if len(heads) == 1:
+                head, forks = remaining[0]
+                if len(forks) != 1:
+                    raise ValueError("no unique fork for the remaining branch")
+                if forks[0] != base:
+                    # Controls must isolate both sides of the divergence.
+                    # Continue watching the original refs even after this pivot.
+                    report["landing_base"] = base
+                    base, heads = forks[0], [base, head]
+            report.update(base=base, heads=heads)
+            if len(heads) < 2:
+                if history is not None:
+                    history.passes.clear()
+                current = pin() == pinned
+                return dict(
+                    report,
+                    current=current,
+                    result="no-interaction-to-check" if current else "stale",
+                    elapsed=time.monotonic() - start,
+                )
         cache = {(): (base, git(repo, "rev-parse", base + "^{tree}").stdout.strip())}
 
         def compose(group):
