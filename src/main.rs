@@ -22,20 +22,19 @@ mod hook;
 mod load;
 mod record;
 mod sandbox;
+mod script;
 mod slice;
 mod store;
 
 use fingerprint::Parts;
 use record::{Event, Evidence, Identity, Provenance, Record, Validity, SCHEMA};
+use script::PROGRAM;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use store::Store;
-
-/// Starts the name of every dependency that is a program's own file.
-const PROGRAM: &str = "program `";
+use store::{Position, Store};
 
 /// Names kept in the log for each run. A branch can change thousands.
 const CHANGED_KEPT: usize = 20;
@@ -208,13 +207,14 @@ fn asked(run: &Run) -> Vec<Asked> {
             .iter()
             .map(|name| ("program", name.to_string(), Vec::new())),
     );
-    if let [shell, flag, script, ..] = &run.command[..] {
-        let shell = Path::new(shell).file_name().unwrap_or_default();
-        if (shell == "sh" || shell == "bash") && flag == "-c" {
-            let named = fingerprint::started_by(script);
-            asked.extend(named.into_iter().map(|name| ("started", name, Vec::new())));
-        }
-    }
+    // And so can one that a script starts.
+    let shell = Path::new(&run.command[0]).file_name().unwrap_or_default();
+    let command = match &run.command[1..] {
+        [flag, script, ..] if (shell == "sh" || shell == "bash") && flag == "-c" => script.clone(),
+        _ => run.command.join(" "),
+    };
+    asked.extend(of("script", &[command], &[]));
+    asked.extend(of("script", &run.tools, &[]));
     asked.extend(of("in", &run.inputs, skip));
     asked.extend(of("names", &run.names, skip));
     asked
@@ -228,9 +228,9 @@ fn answer(root: &Path, (kind, word, skip): &Asked) -> io::Result<Parts> {
             parts.insert(format!("tool `{word}`"), digest);
             parts.insert("version".into(), version);
         }
-        "program" | "started" => {
-            // Starting a missing one says what is wrong better than this can.
-            if let Some(digest) = fingerprint::program(root, word, *kind == "started")? {
+        "script" => script::add_programs(root, word, &mut parts)?,
+        "program" => {
+            if let Some(digest) = fingerprint::program(root, word)? {
                 parts.insert(format!("{PROGRAM}{word}`"), digest);
             }
         }
@@ -287,7 +287,7 @@ fn identify_in(run: &Run, root: &Path, memo: &Memo, folder: &str) -> io::Result<
             Some(Err(e)) => return Err(io::Error::other(e.clone())),
             None => answer(root, &ask)?,
         };
-        if ["tool", "program", "started"].contains(&ask.0) {
+        if ["tool", "program", "script"].contains(&ask.0) {
             toolchain.extend(parts.remove("version"));
             program.append(&mut parts);
         } else {
@@ -570,6 +570,7 @@ fn blank(run: &Run, worktree: String) -> Event {
         unknown: false,
         changed: Vec::new(),
         changed_count: 0,
+        times: 1,
     }
 }
 
@@ -594,7 +595,7 @@ fn answered(
     store: &Store,
     root: &Path,
     key: &str,
-    position: u64,
+    position: Position,
     retry: bool,
 ) -> Result<Option<Event>, Busy> {
     if run.shadow {
@@ -626,7 +627,7 @@ fn under_lock(
     store: &Store,
     root: &Path,
     key: &str,
-    position: u64,
+    position: Position,
     mut event: Event,
     fresh: &Memo,
 ) -> Option<Event> {
@@ -809,7 +810,10 @@ fn stats(args: &[String]) -> Result<ExitCode, String> {
         out!(
             "{check}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}",
             count(&|event| event.decision == "ran"),
-            count(&|event| event.decision == "reused"),
+            own.iter()
+                .filter(|event| event.decision == "reused")
+                .map(|event| event.times)
+                .sum::<u64>(),
             count(&|event| event.unknown),
             mixed.len(),
             count(&|event| event.agreed == Some(true)),

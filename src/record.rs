@@ -84,6 +84,13 @@ pub struct Event {
     /// How many differed in all.
     #[serde(default)]
     pub changed_count: usize,
+    /// More than 1 for old reuses that were added up to keep the log short.
+    #[serde(default = "once")]
+    pub times: u64,
+}
+
+fn once() -> u64 {
+    1
 }
 
 impl Record {

@@ -1332,7 +1332,8 @@ fn a_remembered_program_is_read_again_once_it_is_touched() {
     assert!(run().status.success());
     let scope = fs::read_dir(repo.at("store")).unwrap().next().unwrap();
     let notes = scope.unwrap().path().join("programs");
-    assert_eq!(fs::read_dir(notes).unwrap().count(), 1);
+    // The script and the shell that runs it.
+    assert_eq!(fs::read_dir(notes).unwrap().count(), 2);
     assert!(said(&run()).contains("reused"));
 
     program(&lint, "exit 3");
@@ -1473,4 +1474,98 @@ fn a_check_that_installs_its_program_passes_and_is_saved_once_it_is_there() {
     assert!(run().status.success());
     let third = run();
     assert!(said(&third).contains("reused"), "{}", said(&third));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_started_inside_a_script_counts() {
+    let repo = Repo::new();
+    let path = format!(
+        "{}:{}",
+        repo.at("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    fs::create_dir_all(repo.at("a/scripts")).unwrap();
+    fs::write(
+        repo.at("a/scripts/all.sh"),
+        "set -e\ncd \"$(dirname \"$0\")/..\"\n. scripts/common.sh\nscripts/one\n",
+    )
+    .unwrap();
+    fs::write(repo.at("a/scripts/common.sh"), "sourced src\n").unwrap();
+    // In the repository, and so looked into but not counted itself.
+    program(&repo.at("a/scripts/one"), "wrapper src");
+    program(&repo.at("bin/wrapper"), "exec real \"$@\"");
+    for name in ["sourced", "real"] {
+        program(&repo.at("bin").join(name), "exit 0");
+    }
+    let run = |command: &[&str]| {
+        repo.tool("a")
+            .env("PATH", &path)
+            .args(["run", "all", "--in", "src", "--"])
+            .args(command)
+            .output()
+            .unwrap()
+    };
+    for command in [
+        &["bash", "scripts/all.sh"][..],
+        &["sh", "-c", "bash scripts/all.sh"],
+    ] {
+        for name in ["sourced", "real"] {
+            let file = repo.at("bin").join(name);
+            assert!(run(command).status.success());
+            assert!(said(&run(command)).contains("reused"));
+            program(&file, "exit 1");
+            let replaced = run(command);
+            assert!(!replaced.status.success(), "{}", said(&replaced));
+            let named = format!("program `{name}` changed");
+            assert!(said(&replaced).contains(&named), "{}", said(&replaced));
+            program(&file, "exit 0; # again");
+        }
+    }
+}
+
+#[test]
+fn a_long_log_is_shortened_without_losing_a_run_or_a_total() {
+    let repo = Repo::new();
+    repo.run("a", &[], "exit 1");
+    fs::write(repo.at("a/src/x"), "two").unwrap();
+    repo.run("a", &[], "true");
+    assert!(said(&repo.run("a", &[], "exit 0")).contains("running"));
+    assert!(said(&repo.run("a", &[], "exit 0")).contains("reused"));
+    let scope = fs::read_dir(repo.at("store")).unwrap().next().unwrap();
+    let log = scope.unwrap().path().join("events.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let reused = text.lines().last().unwrap();
+    let runs = || -> Vec<String> {
+        let text = fs::read_to_string(&log).unwrap();
+        let ran = text.lines().filter(|l| l.contains("\"decision\":\"ran\""));
+        ran.map(String::from).collect()
+    };
+    let (before, more) = (runs(), (5 << 20) / reused.len());
+    fs::write(
+        &log,
+        format!("{text}{}", format!("{reused}\n").repeat(more)),
+    )
+    .unwrap();
+
+    std::thread::scope(|scope| {
+        for tree in ["a", "b", "a", "b"] {
+            let repo = &repo;
+            scope.spawn(move || {
+                for _ in 0..5 {
+                    repo.run(tree, &[], "exit 0");
+                }
+            });
+        }
+    });
+    assert!(fs::metadata(&log).unwrap().len() < 2 << 20);
+    let after = runs();
+    assert_eq!(after[..before.len()], before);
+    let stats = repo.tool("a").arg("stats").output().unwrap();
+    let stats = String::from_utf8(stats.stdout).unwrap();
+    let row: Vec<&str> = stats.lines().nth(1).unwrap().split('\t').collect();
+    let count = |at: usize| row[at].parse::<usize>().unwrap();
+    // Every event is there: what was written, and 20 runs at once.
+    assert_eq!(count(1), after.len());
+    assert_eq!(count(1) + count(2), text.lines().count() + more + 20);
 }
