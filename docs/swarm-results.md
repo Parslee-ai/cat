@@ -652,3 +652,44 @@ assembly, combined failure and repair. CPU counts child processes only.
 Use the reports ending in `b.json` for second-checkout times. The Linux CI
 smoke run checks identities, physical calls and diagnostics in one concurrent
 pair per language. Timing is never a pass condition.
+
+## Identical test requests after sharing the build
+
+[Opt in per consumer](../tools/README.md#join-identical-advisory-tests-after-one-build)
+only when one deterministic observation suffices. Four ready callers on
+two workers requested two pairs of identical lists. One pair requested
+tests A and B, the other C and D. The baseline already shared the build.
+Both arms also ran A through D together in a separate process after the
+batch. That audit checked every identity and verdict, irrespective of the
+order in which VSTest wrote results.
+
+| Four paired rounds, totals | Rust private → grouped | C# private → grouped |
+| --- | ---: | ---: |
+| Test process launches before audit | 16 → 8 | 16 → 8 |
+| Sum of caller response seconds | 2.002 → 1.616 | 76.147 → 51.978 |
+| Wall seconds through fresh audit | 0.678 → 0.439 | 36.445 → 22.954 |
+| CPU seconds through fresh audit | 0.342 → 0.210 | 69.131 → 37.952 |
+
+One extra control pair per language requested four distinct single tests.
+Both arms launched four processes plus the audit. Wall time through audit
+rose from 0.149 to 0.195 seconds in Rust and 8.697 to 9.736 in C#.
+A single pair cannot distinguish overhead from machine load. Keep
+independent callers separate. The Rust response reduction of 19% in
+the duplicated workload also fell short of the 30% pilot target.
+
+To repeat, freeze one self-contained bundle, choose four distinct,
+non-parameterized tests and submit the above lists to `build_once.py`
+with two jobs. Use a fresh copy of the same bundle as the build command
+in both arms. Give all four requests the same group in one arm and omit
+the field in the other. Alternate the starting arm. Record the time from
+batch start to each response, count libtest or VSTest launches directly,
+then run the four names against the original bundle using `exact.py`.
+Compare input digests, requested names, verdicts and the full audit
+before accepting a pair.
+
+The January 1 trial used four CAT Rust unit tests in the C# parser module
+and four analyzer allow-list tests from a private prebuilt .NET 10 bundle.
+The in-process driver counted subprocess starts and measured parent and
+child CPU. This includes copying and hashing bundles. Compilation, agent
+work, integration review and landing are outside these timings. Requests
+were constructed to overlap. No live duplication rate follows.
