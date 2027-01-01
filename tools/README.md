@@ -125,6 +125,22 @@ unique request ID. For example, replace BUNDLE with the digest.
 {"id":"one","withdraw":true}
 ```
 
+If multiple selections are **already ready**, the host can send one line
+before any of those requests takes a free slot. For example, two callers
+both require price and the second also needs tax.
+
+```json
+{"ready":[{"id":"a1","bundle":"BUNDLE","test":"tests::price"},{"id":"b1","bundle":"BUNDLE","test":"tests::price"},{"id":"b2","bundle":"BUNDLE","test":"tests::tax"}]}
+```
+
+With a free worker and `--limit 2` these use one process. The default
+limit keeps the two names in separate processes. A ready list accepts
+1 to 1024 ordinary requests. An invalid list shape rejects the entire line.
+IDs, filters and bundle versions are still checked per request. Track every
+ID required by each caller and require all its observed passes. Send
+withdrawals separately. Never combine tests that require separate processes
+or independent observations. Do not hold requests to fill a list.
+
 The first request starts immediately if capacity is free. Another request for
 a running test joins without taking a slot. Withdrawing releases only that
 consumer. Pending work starts in arrival order as slots free up. By default

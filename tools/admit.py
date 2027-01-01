@@ -53,6 +53,25 @@ class Admission:
         self.disabled = False
 
     def request(self, event):
+        # The host may already have several selections before the first slot
+        # opens. Queue the whole line before serve() starts any of its tests.
+        if isinstance(event, dict) and set(event) == {"ready"}:
+            items = event["ready"]
+            if (
+                not isinstance(items, list)
+                or not 1 <= len(items) <= 1024
+                or any(
+                    not isinstance(item, dict) or set(item) != {"id", "test", "bundle"}
+                    for item in items
+                )
+            ):
+                return self.emit(status="invalid")
+            for item in items:
+                self.single(item)
+            return
+        self.single(event)
+
+    def single(self, event):
         if not isinstance(event, dict):
             return self.emit(status="invalid")
         key = event.get("id")

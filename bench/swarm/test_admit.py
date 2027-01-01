@@ -18,6 +18,63 @@ class AdmissionTests(unittest.TestCase):
     def ask(self, key, name="a", bundle="same"):
         self.host.request(dict(id=key, test=name, bundle=bundle))
 
+    def test_ready_overlapping_selections_keep_per_request_evidence(self):
+        self.host.request(
+            {
+                "ready": [
+                    dict(id=str(i), test=name, bundle="same")
+                    for i, name in enumerate(["a", "b", "b", "c"])
+                ]
+            }
+        )
+        first, names = self.host.start()
+        self.assertEqual(names, ["a", "b"])
+        self.assertEqual(self.host.pending, {"3": "c"})
+        self.host.finish(first, "inconclusive")
+        self.assertEqual(
+            [e["id"] for e in self.events if e["status"] == "inconclusive"],
+            ["0", "1", "2"],
+        )
+        self.assertEqual(self.host.start()[1], ["c"])
+
+    def test_ready_rejects_malformed_envelope_before_admission(self):
+        item = dict(id="a", test="a", bundle="same")
+        for bad in [
+            None,
+            [],
+            [item, {"ready": [item]}],
+            [item, {"id": "a", "withdraw": True}],
+            [item] * 1025,
+        ]:
+            self.host.request({"ready": bad})
+            self.assertEqual(self.events.pop(), dict(status="invalid"))
+            self.assertFalse(self.host.pending)
+            self.assertFalse(self.host.seen)
+
+    def test_ready_checks_each_bundle_and_id_even_when_joining(self):
+        self.ask("leader")
+        run, _ = self.host.start()
+        item = dict(id="b", test="a", bundle="same")
+        self.host.request(
+            {
+                "ready": [
+                    item,
+                    item,
+                    dict(item, id="bad", bundle="different"),
+                    dict(item, id="filter", test="a|b"),
+                ]
+            }
+        )
+        self.assertEqual(
+            [e["status"] for e in self.events[-4:]],
+            ["joined", "duplicate-id", "stale", "invalid"],
+        )
+        self.host.finish(run, "observed-pass")
+        self.assertEqual(
+            [e["id"] for e in self.events if e["status"] == "observed-pass"],
+            ["leader", "b"],
+        )
+
     def test_follower_uses_no_slot_and_departure_keeps_run(self):
         self.ask("leader")
         run, _ = self.host.start()
