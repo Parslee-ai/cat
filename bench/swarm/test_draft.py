@@ -108,6 +108,75 @@ class Draft(unittest.TestCase):
         with self.assertRaises(ValueError):
             case_inventory(path, self.file, ["S.M"])
 
+    def test_integrated_selection_keeps_the_combination_failure(self):
+        import hashlib
+        import json
+        import subprocess
+
+        src = self.path / "suite.rs"
+        src.write_text("""
+#[test] fn first() {}
+#[test] fn second() {}
+#[test] fn together() { panic!("combination") }
+""")
+        subprocess.run(["rustc", "--test", src, "-o", self.file], check=True)
+        plan = self.path / "plan.json"
+        plan.write_text(
+            json.dumps(
+                dict(
+                    language="rust",
+                    sha256=hashlib.sha256(self.file.read_bytes()).hexdigest(),
+                    tests=["second", "together"],
+                )
+            )
+        )
+        command = ["rust", str(self.file), "first", "second"]
+        self.assertEqual(main(command), 0)
+        self.assertEqual(main(command + ["--integrated", str(plan)]), 1)
+
+    def test_integrated_plan_is_pinned_and_checked_before_and_after(self):
+        import hashlib
+        import json
+
+        plan = self.path / "plan.json"
+        valid = dict(
+            language="rust",
+            sha256=hashlib.sha256(self.file.read_bytes()).hexdigest(),
+            tests=["shared", "interaction"],
+        )
+        command = ["rust", str(self.file), "own", "shared", "--integrated", str(plan)]
+        with patch("exact.execute") as run:
+            for change in [
+                dict(sha256="0" * 64),
+                dict(language="csharp"),
+                dict(tests=[]),
+                dict(tests=["wrong*"]),
+                dict(tests=["a", "a"]),
+                dict(tests="a"),
+                dict(extra=True),
+            ]:
+                plan.write_text(json.dumps({**valid, **change}))
+                self.assertEqual(main(command), 2)
+            plan.write_text('{"tests":["lost"],' + json.dumps(valid)[1:])
+            self.assertEqual(main(command), 2)
+            plan.write_text(json.dumps(valid))
+            self.assertEqual(main(command + ["--integrated", str(plan)]), 2)
+            run.assert_not_called()
+            run.return_value = [("own", True), ("shared", True)]
+            self.assertEqual(main(command), 2)
+            run.assert_called_once_with(
+                "rust", self.file, ["own", "shared", "interaction"], 120, None
+            )
+            run.return_value.append(("interaction", True))
+            self.assertEqual(main(command), 0)
+
+            def move(*args):
+                self.file.write_text("replacement")
+                return run.return_value
+
+            run.side_effect = move
+            self.assertEqual(main(command), 2)
+
     def test_join_reviewed_inventories_before_vstest(self):
         import hashlib
         import json
@@ -143,6 +212,40 @@ class Draft(unittest.TestCase):
                 "csharp", self.file, ["S.M", "S.N"], 120,
                 {key: (method, label) for method, key, label in [x, y, z]},
             )
+
+    def test_combined_csharp_plan_needs_all_case_rows(self):
+        import hashlib
+        import json
+
+        plan = self.path / "selection.json"
+        inventory = self.path / "cases.json"
+        digest = hashlib.sha256(self.file.read_bytes()).hexdigest()
+        plan.write_text(
+            json.dumps(dict(language="csharp", sha256=digest, tests=["S.N"]))
+        )
+        command = [
+            "csharp",
+            str(self.file),
+            "S.M",
+            "--integrated",
+            str(plan),
+            "--cases",
+            str(inventory),
+        ]
+        cases = [["S.M", "id1", "S.M"]]
+        with patch("exact.execute") as run:
+            inventory.write_text(json.dumps(dict(sha256=digest, cases=cases)))
+            self.assertEqual(main(command), 2)
+            cases.extend([["S.N", "id2", "S.N(1)"], ["S.N", "id3", "S.N(2)"]])
+            inventory.write_text(json.dumps(dict(sha256=digest, cases=cases)))
+            self.file.write_text("changed")
+            self.assertEqual(main(command), 2)
+            run.assert_not_called()
+            self.file.write_text("bundle")
+            run.return_value = [("S.M", True), ("S.N", True)]
+            self.assertEqual(main(command), 2)
+            run.return_value.append(("S.N", False))
+            self.assertEqual(main(command), 1)
 
     def test_case_results_match_ids_labels_methods_and_executions(self):
         cases = {"a": ("S.M", "S.M(1)"), "b": ("S.M", "S.M(2)")}

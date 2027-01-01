@@ -212,6 +212,32 @@ accepts one complete inventory inside its bundle. Each selected method
 requires every listed case. Tests reading a build checkout through
 `CallerFilePath` can still depend on files outside the copied bundle.
 
+**Include tests required by the combined change.** Run the repository's
+selector on the integrated source first. It may require a test neither
+author requested. For compatible checks on one immutable build, save the
+result as exact names with the language and SHA-256 of the test executable
+or DLL. Replace the placeholder with its 64 lowercase hex digits.
+
+```json
+{"language":"rust","sha256":"<artifact digest>","tests":["tests::discount","tests::total"]}
+```
+
+```sh
+python3 tools/exact.py rust bundle/price_tests tests::price tests::discount --integrated combined.json
+```
+
+This runs price, discount and total once each. For C# use `csharp` in both
+places and fully qualified methods. Reviewed `--cases` inventories must
+cover the entire combined request. An omitted result, mismatched binary or
+invalid selection exits 2. A verified test failure exits 1. Require exit 0
+for the entire request. Only use this when the tests can share one process.
+
+The host must verify the source, build and selection belong together.
+Keep the plan and bundle immutable. The executable digest alone cannot
+cover fixtures, adapters or source. Include the plan and every other
+input in the cache declaration. Keep independent gates separate.
+[Comparison and limits](docs/swarm-results.md#select-on-the-integrated-source).
+
 **Finding the inputs.** On macOS, let CAT write the entry:
 
 ```sh

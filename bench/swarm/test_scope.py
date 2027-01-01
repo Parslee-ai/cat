@@ -133,6 +133,24 @@ public class WriteTests {
             self.assertEqual(run("original", original[1]), [broken, write])
             self.assertEqual(run("trimmed", last), [write])
 
+            import hashlib
+            import json
+            import exact
+
+            integrated = root / "integrated.json"
+            integrated.write_text(
+                json.dumps(
+                    dict(
+                        language="csharp",
+                        sha256=hashlib.sha256(dll.read_bytes()).hexdigest(),
+                        tests=[write[0], broken[0]],
+                    )
+                )
+            )
+            callers = ["csharp", str(dll), "Fixture.ReadTests.Reads", write[0]]
+            self.assertEqual(exact.main(callers), 0)
+            self.assertEqual(exact.main(callers + ["--integrated", str(integrated)]), 1)
+
             # Same assembly and adapter. A shared observation must carry
             # the failed identity to both consumers, even alongside a pass.
             from types import SimpleNamespace

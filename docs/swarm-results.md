@@ -893,3 +893,38 @@ setup failed because VSTest could not open its local socket. No failed
 selection earned credit. These are controlled waits with no other work
 available to the callers. No live agent idle time, duplicate test CPU
 savings or increase in accepted outcomes per hour follows.
+
+## Select on the integrated source
+
+Six local change scopes on a single landed C# tree selected 4,027 distinct
+filter terms between them. Selecting all changed paths together added 23
+terms. The local selector defers a large set of indirect callers. Once
+one change brought most of those tests into direct scope, the remaining
+indirect checks fit the limit. Counting terms cannot establish test
+execution. This observation is from a private repository.
+
+For both languages the regression in [test_draft.py](../bench/swarm/test_draft.py)
+or [test_scope.py](../bench/swarm/test_scope.py) starts with two passing
+requests. A separate combined selection overlaps one request and adds
+a failing test. The exact checker must report that failure. A host can
+use this to share execution after choosing the integrated tests.
+
+[Local measurements](swarm-integrated.csv) used four passing single-case
+tests A through D on a fixed binary per language. The parallel arm ran
+ABC and BCD concurrently on two slots. The manual arm ran ABCD. The
+integrated arm supplied ABC plus a pinned BCD plan to one invocation
+of exact.py. Each ran all four required names. Exclude warmup block zero,
+then sum the six blocks covering all arm orders once.
+
+| Language and total seconds | Parallel | Manual | Integrated |
+| --- | ---: | ---: | ---: |
+| Rust elapsed | 0.329 | 0.309 | 0.319 |
+| Rust child CPU | 0.599 | 0.289 | 0.299 |
+| C# elapsed | 3.997 | 3.762 | 3.690 |
+| C# child CPU | 8.132 | 3.974 | 3.879 |
+
+Eliminating the second command saved roughly half the child CPU in
+this sample. Startup contributes to that figure. A host already issuing
+one complete command has no additional execution to eliminate. These
+short trials exclude selector and build time and independent review.
+They do not establish an improvement in live throughput.
