@@ -13,6 +13,7 @@ from admit import (
     available,
     bundle_key,
     fingerprint,
+    listed_names,
     serve,
     verify,
 )  # noqa: E402
@@ -25,6 +26,140 @@ class AdmissionTests(unittest.TestCase):
 
     def ask(self, key, name="a", bundle="same"):
         self.host.request(dict(id=key, test=name, bundle=bundle))
+
+    def test_screen_cli_executes_no_partial_selection(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "src.rs"
+            marker = root / "calls"
+            source.write_text(f'''#[test] fn available() {{
+                use std::io::Write;
+                let mut f=std::fs::OpenOptions::new().create(true).append(true).open(r"{marker}").unwrap();
+                f.write_all(b"x").unwrap();
+            }}
+            #[test] fn moved() {{panic!()}}''')
+            bundle = root / "bundle"
+            bundle.mkdir()
+            subprocess.run(
+                ["rustc", "--test", source, "-o", bundle / "suite"], check=True
+            )
+            key = fingerprint(bundle)
+
+            def group(prefix, second):
+                return json.dumps(
+                    {
+                        "ready": [
+                            dict(id=prefix + str(i), test=n, bundle=key)
+                            for i, n in enumerate(["available", second])
+                        ]
+                    }
+                )
+
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    Path(__file__).resolve().parents[2] / "tools/admit.py",
+                    "rust",
+                    bundle,
+                    "suite",
+                    "--screen-names",
+                    "--limit",
+                    "2",
+                ],
+                input=group("old", "missing") + "\n" + group("new", "moved") + "\n",
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            replies = [json.loads(line) for line in run.stdout.splitlines()]
+            self.assertEqual(marker.read_bytes(), b"x")
+            self.assertEqual(
+                [r["tests"] for r in replies if r["status"] == "admitted"],
+                [["available", "moved"]],
+            )
+            self.assertEqual(
+                {r["id"]: r["status"] for r in replies if "id" in r},
+                dict(
+                    old0="not-admitted", old1="unlisted", new0="nonzero", new1="nonzero"
+                ),
+            )
+
+    def test_screen_preserves_the_corrected_group(self):
+        host = Admission(
+            "same", 4, lambda **e: self.events.append(e), listed={"a", "b"}
+        )
+
+        def item(key, name):
+            return dict(id=key, test=name, bundle="same")
+
+        host.request(dict(ready=[item("first", "a"), item("other", "moved")]))
+        self.assertEqual(
+            [(e["id"], e["status"]) for e in self.events],
+            [("first", "not-admitted"), ("other", "unlisted")],
+        )
+        self.assertFalse(host.pending)
+        self.assertFalse(host.running)
+        host.request(item("other", "b"))
+        self.assertEqual(self.events[-1]["status"], "duplicate-id")
+        host.request(dict(ready=[item("new", "a"), item("corrected", "b")]))
+        self.assertEqual(host.start(), (1, ["a", "b"]))
+        host.finish(1, "nonzero")
+        self.assertEqual([e["status"] for e in self.events[-2:]], ["nonzero"] * 2)
+
+    def test_screen_keeps_unrelated_requests_and_stale_priority(self):
+        host = Admission("same", 4, lambda **e: self.events.append(e), listed={"a"})
+        host.request(dict(id="running", test="a", bundle="same"))
+        run, _ = host.start()
+        host.request(dict(id="unknown", test="b", bundle="same"))
+        self.assertEqual(self.events[-1]["status"], "unlisted")
+        host.request(dict(id="wrong", test="b", bundle="changed"))
+        self.assertEqual(self.events[-1]["status"], "stale")
+        host.finish(run, "observed-pass")
+        self.assertEqual(self.events[-1]["id"], "running")
+        self.assertEqual(self.events[-1]["status"], "observed-pass")
+
+    def test_libtest_listing_rejects_partial_or_duplicate_output(self):
+        args = SimpleNamespace(
+            language="rust", root=Path("/unused"), artifact="tests", timeout=2
+        )
+        with patch("admit.subprocess.run") as command:
+            command.return_value.stdout = (
+                "a: test\nb: benchmark\n\n1 test, 1 benchmark\n"
+            )
+            self.assertEqual(listed_names(args), {"a"})
+            for bad in (
+                "a: test\n",
+                "a: test\n\n2 tests, 0 benchmarks\n",
+                "a: test\na: test\n\n2 tests, 0 benchmarks\n",
+            ):
+                command.return_value.stdout = bad
+                with self.assertRaises(ValueError):
+                    listed_names(args)
+
+    def test_screen_requires_matching_reviewed_csharp_assembly(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(
+                language="csharp", root=root, artifact="tests.dll", cases="cases.json"
+            )
+            dll = root / args.artifact
+            dll.write_bytes(b"v1")
+            from hashlib import sha256
+
+            data = dict(
+                sha256=sha256(dll.read_bytes()).hexdigest(),
+                cases=[["S.M", "1", "S.M(1)"], ["S.M", "2", "S.M(2)"]],
+            )
+            (root / args.cases).write_text(json.dumps(data))
+            self.assertEqual(listed_names(args), {"S.M"})
+            dll.write_bytes(b"v2")
+            with self.assertRaises(ValueError):
+                listed_names(args)
 
     def test_worker_dispatches_existing_lines_before_taking_slots(self):
         import io

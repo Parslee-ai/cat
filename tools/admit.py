@@ -10,6 +10,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -41,8 +42,41 @@ def fingerprint(root):
     return h.hexdigest()
 
 
+def listed_names(args):
+    artifact = args.root / args.artifact
+    if args.language == "csharp":
+        expected, cases = exact.read_inventory(args.root / args.cases)
+        if digest(artifact) != expected:
+            raise ValueError("inventory belongs to another assembly")
+        return {method for method, _ in cases.values()}
+    with tempfile.TemporaryDirectory() as folder:
+        output = subprocess.run(
+            [str(artifact), "--list"],
+            cwd=folder,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=args.timeout,
+        ).stdout
+    lines = output.strip().splitlines()
+    tests = [line[:-6] for line in lines if line.endswith(": test")]
+    benches = sum(line.endswith(": benchmark") for line in lines)
+    if (
+        not tests
+        or len(set(tests)) != len(tests)
+        or len(lines) != len(tests) + benches + 2
+        or lines[-2] != ""
+        or not re.fullmatch(rf"{len(tests)} tests?, {benches} benchmarks?", lines[-1])
+    ):
+        raise ValueError("incomplete libtest listing")
+    return set(tests)
+
+
 class Admission:
-    def __init__(self, bundle, limit, emit, *, independent=False, recheck=None):
+    def __init__(
+        self, bundle, limit, emit, *, independent=False, recheck=None, listed=None
+    ):
+        self.listed = listed
         self.recheck = None if independent else recheck
         self.passes = {}
         self.independent = independent
@@ -69,12 +103,20 @@ class Admission:
                 )
             ):
                 return self.emit(status="invalid")
+            # No member of a ready submission runs until its names are
+            # checked. A corrected request must still prove the whole set.
+            missing = self.listed is not None and any(
+                isinstance(item["test"], str)
+                and item["bundle"] == self.bundle
+                and item["test"] not in self.listed
+                for item in items
+            )
             for item in items:
-                self.single(item)
+                self.single(item, hold=missing)
             return
         self.single(event)
 
-    def single(self, event):
+    def single(self, event, *, hold=False):
         if not isinstance(event, dict):
             return self.emit(status="invalid")
         key = event.get("id")
@@ -98,6 +140,10 @@ class Admission:
             return self.emit(id=key, status="invalid")
         if self.disabled or event["bundle"] != self.bundle:
             return self.emit(id=key, status="stale")
+        if self.listed is not None and name not in self.listed:
+            return self.emit(id=key, test=name, status="unlisted")
+        if hold:
+            return self.emit(id=key, test=name, status="not-admitted")
         for run, (names, members) in self.running.items():
             if not self.independent and name in names:
                 members[key] = name
@@ -239,6 +285,7 @@ def serve(args):
     # When the caller already knows the build, verify() still reads the
     # entire bundle immediately before execution and again at completion.
     bundle = args.expected_bundle or bundle_key(args)
+    listed = listed_names(args) if getattr(args, "screen_names", False) else None
     events = queue.Queue()
 
     def emit(**fields):
@@ -251,6 +298,7 @@ def serve(args):
         args.limit,
         emit,
         independent=args.independent,
+        listed=listed,
         recheck=(lambda: bundle_key(args)) if args.reuse_passes else None,
     )
 
@@ -318,6 +366,11 @@ if __name__ == "__main__":
     p.add_argument(
         "--cases", type=Path, help="reviewed C# inventory relative to the bundle"
     )
+    p.add_argument(
+        "--screen-names",
+        action="store_true",
+        help="isolate unlisted requests using libtest or reviewed C# cases",
+    )
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--limit", type=int, default=1)
     p.add_argument("--timeout", type=int, default=120)
@@ -365,4 +418,11 @@ if __name__ == "__main__":
         p.error(
             "supply a relative test artifact, positive limits and batch size 1 to 64"
         )
-    serve(args)
+    if args.screen_names and (
+        args.expected_bundle or (args.language == "csharp" and args.cases is None)
+    ):
+        p.error("--screen-names requires startup hashing and reviewed cases for C#")
+    try:
+        serve(args)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        p.error(f"worker failed ({type(error).__name__})")
