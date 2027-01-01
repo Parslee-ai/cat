@@ -570,3 +570,31 @@ admission, during execution and on late reuse. Run them with
 cd bench/swarm
 python3 -m unittest test_admit.CheckoutTests
 ```
+
+## Keep shared outputs after an independent check
+
+A checkout fills all five output slots. A second checkout compiles the
+oldest input again to audit it. Before [#77](https://github.com/Parslee-ai/cat/pull/77),
+the audit could evict the output it just verified. Restoring the five
+variants then triggered two extra builds in a controlled macOS replay.
+
+| Physical compiler calls for 11 requests | Before | After |
+| --- | ---: | ---: |
+| Rust metadata | 8 | 6 |
+| C# library | 8 | 6 |
+
+The replay used the first checkout for restoration. The
+[CI test](../bench/swarm/test_outputs.py) restores in the second checkout
+with its output deleted before every request. It counts compiler launches
+outside CAT, compares all five hashes and requires the fresh audit to agree.
+A separate invalid input must invoke the compiler and fail without an output.
+Both commands map the checkout path explicitly. Results apply to these
+deterministic outputs only. The 25% reduction measures compiler calls in
+this sequence. Live savings depend on how often the sequence occurs.
+
+Run with rustc and the .NET 10 SDK from the repository root.
+
+```sh
+cargo build --locked
+CAT_TEST_BINARY="$PWD/target/debug/cat-tool" python3 -m unittest discover -s bench/swarm -p test_outputs.py
+```
