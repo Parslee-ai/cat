@@ -231,12 +231,21 @@ Screening checks ancestry in its isolated Git repository. It walks up to
 4,096 commits outside the base together for all heads. A longer or failed
 walk falls back to checking ancestry as each head is needed.
 
-Ordinary screening keeps one `git merge-tree --stdin` process in the scratch
+Screening keeps one `git merge-tree --stdin` process in the scratch
 repository. It sends only the next required control and waits for its result.
 If Git does not support the stream, stops replying for five seconds, emits
 an invalid record or exits unsuccessfully, CAT discards the batch and reruns
-screening with individual Git commands. The distinct-tree mode still builds
-individual control commits for its additional comparisons.
+screening with individual Git commands.
+
+Add `--distinct-trees` to `--screen` when comparing source trees. If one
+head merged into the base leaves the base tree unchanged, CAT checks
+whether the pair reproduces the other control tree in both merge orders.
+Only then does it record the pair in `repeated_controls` and continue to the
+next candidate. A conflict or different tree in either order retains the
+pair. Even a tree-preserving merge changes ancestry, so CAT creates a
+two-parent commit in scratch the first time a control needs a follow-up
+merge. It reuses that commit only within this screen. Avoid this option
+for checks sensitive to history or commit metadata.
 
 Use `--screen` to spend the top K slots on independent pairs whose individual
 heads merge cleanly with the base. The scan stops as soon as it fills the

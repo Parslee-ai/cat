@@ -17,22 +17,22 @@ import rank
 
 class ControlTests(unittest.TestCase):
     def test_stream_status_and_paths(self):
-        for record, clean in [
-            (b"1\0" + b"a" * 40 + b"\0\0", True),
-            (b"0\0" + b"b" * 64 + b"\0a\nb\0\xff\0\0", False),
-            (b"1\0not-a-tree\0\0", None),
-            (b"2\0" + b"a" * 40 + b"\0\0", None),
-            (b"1\0" + b"a" * 40 + b"\0", None),
+        for record, expected in [
+            (b"1\0" + b"a" * 40 + b"\0\0", "a" * 40),
+            (b"0\0" + b"b" * 64 + b"\0a\nb\0\xff\0\0", None),
+            (b"1\0not-a-tree\0\0", rank.BatchUnavailable),
+            (b"2\0" + b"a" * 40 + b"\0\0", rank.BatchUnavailable),
+            (b"1\0" + b"a" * 40 + b"\0", rank.BatchUnavailable),
         ]:
             reader, writer = os.pipe()
             with os.fdopen(reader, "rb") as stream:
                 with os.fdopen(writer, "wb") as send:
                     send.write(record)
-                if clean is None:
+                if expected is rank.BatchUnavailable:
                     with self.assertRaises(rank.BatchUnavailable):
                         rank.read_control(stream)
                 else:
-                    self.assertIs(rank.read_control(stream), clean)
+                    self.assertEqual(rank.read_control(stream), expected)
 
     def test_git_exits_before_first_request(self):
         popen = subprocess.Popen
@@ -44,8 +44,8 @@ class ControlTests(unittest.TestCase):
 
         with patch.object(rank.subprocess, "Popen", unsupported):
             with self.assertRaises(rank.BatchUnavailable):
-                with rank.batch_controls(".", "a" * 40) as check:
-                    check("b" * 40)
+                with rank.batch_controls(".") as check:
+                    check("a" * 40, "b" * 40)
 
     def test_failure_after_last_reply_discards_every_decision(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -58,10 +58,10 @@ class ControlTests(unittest.TestCase):
             seen = []
 
             @contextmanager
-            def broken(repo, base):
-                def check(head):
+            def broken(repo):
+                def check(left, head):
                     seen.append(head)
-                    return head != heads[0]
+                    return "a" * 40 if head != heads[0] else None
 
                 yield check
                 raise rank.BatchUnavailable
@@ -84,3 +84,62 @@ class ControlTests(unittest.TestCase):
                 report = rank.screen(repo, base, heads, rows, 1)
             self.assertEqual(report["candidates"], rows[:1])
             self.assertEqual(reads.call_count, 2)
+
+    def test_distinct_nonempty_controls_need_no_synthetic_commit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            fixture(repo, "rust")
+            base, *heads = rank.snapshots(repo, ["base", "api.rs", "caller.rs"])
+            rows = [dict(pair=[0, 1])]
+            with patch.object(
+                rank, "combined_commit", side_effect=AssertionError("unneeded commit")
+            ):
+                report = rank.screen(repo, base, heads, rows, 1, True)
+            self.assertEqual(report["candidates"], rows)
+            self.assertEqual(report["repeated_controls"], [])
+
+    def test_retry_after_reverse_merge_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            fixture(repo, "rust")
+            base, first, second = rank.snapshots(repo, ["base", "api.rs", "caller.rs"])
+            tree = rank.git(repo, "rev-parse", base + "^{tree}").stdout.strip()
+            empty = rank.git(
+                repo,
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit-tree",
+                tree,
+                "-p",
+                base,
+                "-m",
+                "empty",
+            ).stdout.strip()
+            heads = [empty, first, second]
+            rows = [dict(pair=p) for p in ([0, 1], [0, 2], [1, 2])]
+            original = rank.read_control
+            calls = 0
+
+            def interrupt(stream):
+                nonlocal calls
+                calls += 1
+                if calls == 4:
+                    raise rank.BatchUnavailable
+                return original(stream)
+
+            with patch.object(
+                rank, "combined_commit", wraps=rank.combined_commit
+            ) as commits:
+                expected = rank.screen(repo, base, heads, rows, 1, True)
+                self.assertEqual(commits.call_count, 3)
+            self.assertEqual(expected["candidates"], rows[-1:])
+            self.assertEqual(
+                [r["pair"] for r in expected["repeated_controls"]], [[0, 1], [0, 2]]
+            )
+            with patch.object(rank, "read_control", side_effect=interrupt):
+                self.assertEqual(
+                    rank.screen(repo, base, heads, rows, 1, True), expected
+                )
+            self.assertEqual(calls, 4)

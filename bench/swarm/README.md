@@ -230,6 +230,17 @@ and unexpected stacked pairs. Only the first seed starts with empty indexes.
 The target is at least 1.5× faster median full scans without slowing down
 the default five-result request.
 
+### Screening distinct trees
+
+Add `--distinct-trees` to the independent-branch benchmark above to compare
+the complete CLI against a baseline that supports the flag (c228b6d for this
+trial). Both arms must report identical candidate order, conflicts, stacked
+pairs and repeated controls, including the matching tree IDs. The runner
+rejects stderr, including a retry with individual Git processes. The target
+is at least 1.5× faster median full scans without a material slowdown at five
+results. Report the repeated pair count because their frequency determines
+how many additional merge orders Git has to check.
+
 ## Audit whether a group hides a smaller failure
 
 Run `python3 subsets.py` here with Rust and .NET 10 installed. It checks two
