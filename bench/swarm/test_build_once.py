@@ -32,8 +32,10 @@ class BuildOnce(unittest.TestCase):
 }
 """)
 
-    def invoke(self, names, code, command=BUILD):
+    def invoke(self, names, code, command=BUILD, pins=None):
         requests = [dict(id=str(i), tests=[n]) for i, n in enumerate(names)]
+        for item, pin in zip(requests, pins or []):
+            item.update(pin)
         (self.root / "requests").write_text(json.dumps(requests))
         p = subprocess.run(
             [
@@ -43,6 +45,7 @@ class BuildOnce(unittest.TestCase):
                 "out",
                 "suite",
                 "requests",
+                *(["--follow", "."] if pins else []),
                 "--",
                 sys.executable,
                 "-c",
@@ -55,6 +58,76 @@ class BuildOnce(unittest.TestCase):
         )
         self.assertEqual(p.returncode, code, p.stderr)
         return sorted(map(json.loads, p.stdout.splitlines()), key=lambda r: r["id"])
+
+    def branch(self):
+        def git(*args):
+            return subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                ],
+                cwd=self.root,
+                text=True,
+            ).strip()
+
+        git("init", "-q")
+        git("commit", "--allow-empty", "-qm", "one")
+        git("commit", "--allow-empty", "-qm", "two")
+        git("branch", "author", "HEAD")
+        git("checkout", "--detach", "-q")
+        return dict(ref="refs/heads/author", head=git("rev-parse", "HEAD"))
+
+    def test_detached_producer_skips_obsolete_build(self):
+        pin = self.branch()
+        subprocess.run(
+            ["git", "branch", "-f", "author", "HEAD^"], cwd=self.root, check=True
+        )
+        rows = self.invoke(
+            ["isolated", "isolated"], 2, pins=[pin, dict(pin, ref="refs/heads/gone")]
+        )
+        self.assertEqual([r["status"] for r in rows], ["stale", "inconclusive"])
+        self.assertFalse((self.root / "count").exists())
+        self.assertEqual(self.invoke(["isolated"], 2, pins=[dict(pin, ref="HEAD")]), [])
+        self.assertFalse((self.root / "count").exists())
+
+    def test_current_request_survives_an_outdated_peer(self):
+        pin = self.branch()
+        old = dict(pin, head="0" * 40)
+        rows = self.invoke(["broken", "isolated"], 2, pins=[old, pin])
+        self.assertEqual([r["status"] for r in rows], ["stale", "observed-pass"])
+        self.assertEqual(rows[0]["current"], pin["head"])
+        self.assertNotIn("bundle", rows[0])
+        self.assertEqual((self.root / "count").read_text(), "built")
+
+    def test_branch_moves_during_build_reviewer_still_needs_snapshot(self):
+        pin = self.branch()
+        cmd = (
+            BUILD + 'subprocess.run(["git","branch","-f","author","HEAD^"],check=True)'
+        )
+        rows = self.invoke(["broken", "isolated", "broken"], 2, cmd, [pin, {}, {}])
+        self.assertEqual(
+            [r["status"] for r in rows], ["stale", "observed-pass", "failed"]
+        )
+        self.assertEqual((self.root / "count").read_text(), "built")
+
+    def test_branch_moves_during_test(self):
+        pin = self.branch()
+        (self.root / "tests.rs").write_text(
+            '#[test] fn move_ref() { assert!(std::process::Command::new("git")'
+            '.args(["-C", '
+            + json.dumps(str(self.root))
+            + ', "branch","-f","author","HEAD^"])'
+            ".status().unwrap().success()); }"
+        )
+        rows = self.invoke(["move_ref"], 2, pins=[pin])
+        self.assertEqual(rows[0]["status"], "stale")
+        self.assertIn("bundle", rows[0])
 
     def test_one_build_separate_verdicts(self):
         rows = self.invoke(["isolated", "broken", "isolated"], 1)
