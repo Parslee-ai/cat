@@ -335,7 +335,7 @@ pub fn find_program(root: &Path, name: &str) -> Option<PathBuf> {
             [Some(name.to_string()), suffixed]
                 .into_iter()
                 .flatten()
-                .map(|name| root.join(folder).join(name))
+                .map(move |name| root.join(folder).join(name))
         })
         .find(starts)
 }
