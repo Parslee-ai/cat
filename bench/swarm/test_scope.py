@@ -66,21 +66,15 @@ class Scope(unittest.TestCase):
             self.assertEqual(plan(candidate)["proposed"], candidate)
 
 
-class VSTest(unittest.TestCase):
-    @unittest.skipUnless(
-        os.environ.get("CAT_SCOPE_DOTNET"), "requires .NET 10 and NuGet"
-    )
-    def test_earlier_chunk_keeps_the_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            (root / "Fixture.csproj").write_text("""<Project Sdk="Microsoft.NET.Sdk">
+def write_fixture(root):
+    (root / "Fixture.csproj").write_text("""<Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
 <ItemGroup>
 <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
 <PackageReference Include="xunit" Version="2.9.2" />
 <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
 </ItemGroup></Project>""")
-            (root / "Tests.cs").write_text("""using Xunit;
+    (root / "Tests.cs").write_text("""using Xunit;
 namespace Fixture;
 public class ReadTests {
     [Fact] public void Reads() { }
@@ -92,6 +86,16 @@ public class BulkReadTests {
 public class WriteTests {
     [Fact] public void Writes() { }
 }""")
+
+
+class VSTest(unittest.TestCase):
+    @unittest.skipUnless(
+        os.environ.get("CAT_SCOPE_DOTNET"), "requires .NET 10 and NuGet"
+    )
+    def test_earlier_chunk_keeps_the_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            write_fixture(root)
             subprocess.run(
                 ["dotnet", "build"],
                 cwd=root,

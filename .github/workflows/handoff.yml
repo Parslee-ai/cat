@@ -1,0 +1,60 @@
+name: Test bundle handoff
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: One test suite per transfer
+        required: true
+        type: choice
+        options:
+          - rust
+          - csharp
+
+permissions:
+  contents: read
+
+env:
+  LANGUAGE_UNDER_TEST: ${{ inputs.language }}
+
+jobs:
+  producer:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      manifest: ${{ steps.build.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - id: build
+        run: python3 bench/swarm/handoff.py produce
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-bundle
+          path: ${{ runner.temp }}/handoff
+          if-no-files-found: error
+          retention-days: 1
+
+  consumer:
+    needs: producer
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-bundle
+          path: ${{ runner.temp }}/handoff
+      - run: python3 bench/swarm/handoff.py receive
+        env:
+          EXPECTED_MANIFEST: ${{ needs.producer.outputs.manifest }}

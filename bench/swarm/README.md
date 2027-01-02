@@ -616,3 +616,42 @@ and shutdown. Child CPU excludes the host driver and external services.
 Preserve the selection file with the report. It contains local names.
 Randomize paired order and disclose skipped or failed trials. See the
 [observed variation](../../docs/swarm-results.md#waiting-for-overlapping-test-selections).
+
+## Can another worker use this build?
+
+[The manual workflow](../../.github/workflows/handoff.yml) runs one
+language at a time on two GitHub-hosted Ubuntu jobs. Use a fresh dispatch
+on reviewed main for each language. A rerun is ineligible. Check both job
+conclusions and the two worker labels, since a skipped job proves nothing.
+
+```sh
+gh workflow run handoff.yml --ref main -f language=rust
+gh workflow run handoff.yml --ref main -f language=csharp
+```
+
+A producer compiles a small test bundle and runs one passing test. The
+Rust harness uses CAT's source scanner with an intentionally obsolete
+expectation. C# uses the same xUnit project as the overlapping filter test.
+The second worker must run a different passing test **and** identify the
+planted failure. It then removes the executable from a private copy, checks
+that the incomplete bundle is rejected and compares the original results
+with a fresh local build. The experiment always pays for both builds.
+
+Only the same workflow run can supply the expected manifest digest through
+the producer job output. The receiver checks the checkout commit, runtime
+versions, runner image, architecture, distinct Linux boot identities and all
+bundle paths, modes and bytes. A boot identity distinguishes VMs, not
+physical hosts. The two jobs trust the same reviewed source, dependencies
+and runner service. This is a controlled transfer test, not permission to
+execute third-party artifacts or replace an independent gate. A missing job
+output or failed transfer must leave the comparison incomplete.
+
+Compare upload and download steps with the fresh build time. Both C#
+builds use `--no-restore` and record NuGet restore separately. Also count
+job admission, setup, checking the manifest and executing the selection.
+The fresh run follows the transfer, so test hosts and filesystem caches
+may already be warm. Report the two languages separately. The JSON lines
+measure child and Python process CPU, excluding external services and
+artifact transport. For a single-host rehearsal run
+`CAT_HANDOFF_LOCAL=1 python3 -m unittest test_handoff` here. Ordinary CI
+only checks the rejection cases and does no extra builds for this trial.

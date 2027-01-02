@@ -56,7 +56,7 @@ jobs:
         run: python3 -m unittest discover -s bench/swarm -p 'test_follow.py'
       - name: Check concurrent admission and per-run CPU accounting
         working-directory: bench/swarm
-        run: python3 -m unittest test_waits test_admit test_cohort test_build_once test_source_batch
+        run: python3 -m unittest test_waits test_admit test_cohort test_build_once test_source_batch test_handoff
       - name: Compare staged test examples
         run: python3 -m unittest discover -s bench/swarm -p 'test_examples.py'
       - name: Check build selection
