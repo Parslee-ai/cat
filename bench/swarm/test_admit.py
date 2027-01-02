@@ -582,6 +582,12 @@ class AdmissionTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_conflicting_test_identity_cannot_pass_for_either_consumer(self):
+        self.check_shared_report("Suite.B", "")
+
+    def test_conflicting_summary_cannot_pass_for_either_consumer(self):
+        self.check_shared_report("Suite.A", '<ResultSummary outcome="Failed"/>')
+
+    def check_shared_report(self, name, extra):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()
             artifact = root / "suite.dll"
@@ -601,9 +607,10 @@ class AdmissionTests(unittest.TestCase):
                     if arg.startswith("--ResultsDirectory:")
                 )
                 (Path(folder) / "run.trx").write_text(f"""<TestRun>
-<TestDefinitions><UnitTest id="one"><TestMethod className="Suite" name="A" codeBase="{artifact}"/></UnitTest></TestDefinitions>
-<Results><UnitTestResult testId="one" testName="Suite.B" outcome="Passed"/></Results>
+<TestDefinitions><UnitTest id="one" name="Suite.A"><Execution id="x"/><TestMethod className="Suite" name="A" codeBase="{artifact}"/></UnitTest></TestDefinitions>
+<Results><UnitTestResult executionId="x" testId="one" testName="{name}" outcome="Passed"/></Results>
 <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0"/></ResultSummary>
+{extra}
 </TestRun>""")
                 return subprocess.CompletedProcess(cmd, 0)
 

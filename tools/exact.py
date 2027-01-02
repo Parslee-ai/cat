@@ -120,79 +120,75 @@ def case_inventory(path, artifact, names, *, subset=False, additional=()):
 
 def dotnet_rows(trx, artifact, code, cases=None):
     root = ET.parse(trx).getroot()
-    if cases is not None and any(
-        len(root.findall(path)) != 1
-        for path in (
-            "{*}TestDefinitions",
-            "{*}Results",
-            "{*}ResultSummary",
-            "{*}ResultSummary/{*}Counters",
-        )
-    ):
-        raise ValueError("need one complete test run")
-    definitions = {}
-    executions = {}
-    for unit in root.findall("{*}TestDefinitions/{*}UnitTest"):
-        method = unit.find("{*}TestMethod")
-        key = unit.attrib["id"]
+
+    def one(parent, tag):
+        children = parent.findall("{*}" + tag)
+        if len(children) != 1:
+            raise ValueError("need one " + tag)
+        return children[0]
+
+    def entries(parent, tag):
+        rows = parent.findall("{*}" + tag)
+        if len(rows) != len(parent):
+            raise ValueError("unsupported TRX entry")
+        return rows
+
+    definitions = one(root, "TestDefinitions")
+    results = one(root, "Results")
+    summary = one(root, "ResultSummary")
+    counts = one(summary, "Counters")
+    pending = {}
+    executions = set()
+    # Resolve each distinct spelling once within this immutable report.
+    sources = set()
+    for unit in entries(definitions, "UnitTest"):
+        method = one(unit, "TestMethod")
+        source = method.attrib["codeBase"]
+        if source not in sources:
+            if Path(source).resolve() != artifact:
+                raise ValueError("unexpected test assembly")
+            sources.add(source)
+        key = unit.get("id")
+        execution = one(unit, "Execution").get("id")
+        name = method.attrib["className"] + "." + method.attrib["name"]
+        label = unit.get("name")
         if (
-            method is None
-            or key in definitions
-            or Path(method.attrib["codeBase"]).resolve() != artifact
+            not key
+            or key in pending
+            or not execution
+            or execution in executions
+            or (cases is None and label != name)
+            or (cases is not None and cases.get(key) != (name, label))
         ):
             raise ValueError("unexpected test definition")
-        definitions[key] = method.attrib["className"] + "." + method.attrib["name"]
-        if cases is not None:
-            execution = unit.find("{*}Execution")
-            if (
-                cases.get(key) != (definitions[key], unit.get("name"))
-                or len(unit.findall("{*}TestMethod")) != 1
-                or len(unit.findall("{*}Execution")) != 1
-                or execution is None
-                or not execution.get("id")
-            ):
-                raise ValueError("unexpected case definition")
-            executions[key] = execution.attrib["id"]
-    if cases is not None and (
-        not cases
-        or definitions.keys() != cases.keys()
-        or len(set(executions.values())) != len(cases)
-    ):
-        raise ValueError("incomplete or ambiguous case definitions")
+        pending[key] = (name, label, execution)
+        executions.add(execution)
+    if cases is not None and (not cases or pending.keys() != cases.keys()):
+        raise ValueError("incomplete case definitions")
     rows = []
-    for test in root.findall("{*}Results/{*}UnitTestResult"):
-        status = test.attrib["outcome"]
-        key = test.attrib["testId"]
-        name = definitions[key]
-        label = name
-        if cases is not None:
-            if key not in executions or executions.pop(key) != test.get("executionId"):
-                raise ValueError("unexpected case execution")
-            label = cases[key][1]
-        if status not in ("Passed", "Failed") or test.attrib["testName"] != label:
+    for test in entries(results, "UnitTestResult"):
+        definition = pending.pop(test.get("testId"), None)
+        status = test.get("outcome")
+        if (
+            definition is None
+            or definition[1:] != (test.get("testName"), test.get("executionId"))
+            or status not in ("Passed", "Failed")
+            or test.find("{*}InnerResults") is not None
+        ):
             raise ValueError("need one explicit result per test")
-        rows.append((name, status == "Passed"))
-    if executions:
-        raise ValueError("missing case results")
+        rows.append((definition[0], status == "Passed"))
+    if pending:
+        raise ValueError("missing test results")
     failed = sum(not ok for _, ok in rows)
-    summary = root.find("{*}ResultSummary")
-    counts = root.find("{*}ResultSummary/{*}Counters")
     expected = dict(
         total=len(rows), executed=len(rows), passed=len(rows) - failed, failed=failed
     )
     if (
         code != int(bool(failed))
-        or summary is None
-        or counts is None
         or summary.get("outcome") != ("Failed" if failed else "Completed")
         or any(counts.get(k) != str(v) for k, v in expected.items())
-        or (
-            cases is not None
-            and any(
-                value != "0"
-                for key, value in counts.attrib.items()
-                if key not in expected
-            )
+        or any(
+            value != "0" for key, value in counts.attrib.items() if key not in expected
         )
     ):
         raise ValueError("inconsistent VSTest result")

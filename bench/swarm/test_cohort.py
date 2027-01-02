@@ -29,8 +29,8 @@ class Cohort(unittest.TestCase):
     def test_vstest_requires_exact_counts_and_assembly(self):
         trx = self.artifact.with_suffix(".trx")
         valid = f"""<TestRun xmlns="urn:trial">
-<Results><UnitTestResult testId="1" testName="Suite.A" outcome="Passed"/></Results>
-<TestDefinitions><UnitTest id="1"><TestMethod className="Suite" name="A" codeBase="{self.artifact}"/></UnitTest></TestDefinitions>
+<Results><UnitTestResult executionId="x" testId="1" testName="Suite.A" outcome="Passed"/></Results>
+<TestDefinitions><UnitTest id="1" name="Suite.A"><Execution id="x"/><TestMethod className="Suite" name="A" codeBase="{self.artifact}"/></UnitTest></TestDefinitions>
 <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0"/></ResultSummary>
 </TestRun>"""
         trx.write_text(valid)
@@ -42,6 +42,24 @@ class Cohort(unittest.TestCase):
             valid.replace("Completed", "Aborted"),
             valid.replace('executed="1"', 'executed="0"'),
             valid.replace(str(self.artifact), "another.dll"),
+            valid.replace('executionId="x"', 'executionId="other"'),
+            valid.replace('<Execution id="x"/>', ""),
+            valid.replace('name="Suite.A"', 'name="Suite.B"'),
+            valid.replace('failed="0"', 'failed="0" aborted="1"'),
+            valid.replace("</TestRun>", '<ResultSummary outcome="Failed"/></TestRun>'),
+            valid.replace(
+                "</Results>", '<TestResultAggregation outcome="Failed"/></Results>'
+            ),
+            valid.replace(
+                'outcome="Passed"/>',
+                'outcome="Passed"><InnerResults/></UnitTestResult>',
+            ),
+            valid.replace("</UnitTest>", "<TestMethod/></UnitTest>"),
+            valid.replace("</ResultSummary>", '<Counters failed="1"/></ResultSummary>'),
+            valid.replace(
+                "</TestDefinitions>",
+                f'<UnitTest id="2" name="Suite.B"><Execution id="y"/><TestMethod className="Suite" name="B" codeBase="{self.artifact}"/></UnitTest></TestDefinitions>',
+            ),
         ):
             trx.write_text(bad)
             with self.assertRaises(ValueError):
