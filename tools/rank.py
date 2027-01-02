@@ -83,7 +83,7 @@ class BatchUnavailable(Exception):
     """The installed Git could not provide a complete merge-tree stream."""
 
 
-def read_control(stream):
+def read_control(stream, conflicts=None):
     # --stdin --no-messages --name-only emits status, tree and optional paths.
     # Paths may contain newlines, but not NUL. A second NUL ends the record.
     record = bytearray()
@@ -94,7 +94,11 @@ def read_control(stream):
         if not chunk:
             raise BatchUnavailable
         record.extend(chunk)
-    status, tree, *paths = record[:-2].split(b"\0")
+    return decode_control(bytes(record[:-2]), conflicts)
+
+
+def decode_control(record, conflicts):
+    status, tree, *paths = record.split(b"\0")
     if (
         status not in (b"0", b"1")
         or not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", tree)
@@ -102,8 +106,35 @@ def read_control(stream):
         or (status == b"1" and paths)
     ):
         raise BatchUnavailable
+    if conflicts is not None:
+        conflicts.extend(os.fsdecode(path) for path in paths)
     # The stream uses 1 for clean, opposite to the single command's exit code.
     return tree.decode("ascii") if status == b"1" else None
+
+
+def joint_control(repo, left, right, conflicts):
+    # Preserve arbitrary path bytes and use the same validation in both modes.
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            repo,
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--no-messages",
+            "--name-only",
+            left,
+            right,
+        ],
+        stdout=subprocess.PIPE,
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    if not result.stdout.endswith(b"\0"):
+        raise ValueError("incomplete Git merge result")
+    status = b"0" if result.returncode else b"1"
+    return decode_control(status + b"\0" + result.stdout[:-1], conflicts)
 
 
 @contextmanager
@@ -126,13 +157,15 @@ def batch_controls(repo):
         bufsize=0,
     ) as proc:
 
-        def merge(left, right):
+        def merge(left, right, conflicts=None):
             try:
                 # Unbuffered so a closed pipe cannot fail again during teardown.
                 request = f"{left} {right}\n".encode()
                 if proc.stdin.write(request) != len(request):
                     raise BatchUnavailable
-                return read_control(proc.stdout)
+                if conflicts is None:
+                    return read_control(proc.stdout)
+                return read_control(proc.stdout, conflicts)
             except (OSError, ValueError) as exc:
                 raise BatchUnavailable from exc
 
@@ -170,17 +203,17 @@ def repeat_workers(repo, compare):
         yield lambda i, j: pool.submit(run, i, j)
 
 
-def screen(source, base, heads, rows, limit, distinct_trees=False):
+def screen(source, base, heads, rows, limit, distinct_trees=False, joint=False):
     """Check only enough candidates to fill the budget. Keep control failures visible."""
     try:
-        return _screen(source, base, heads, rows, limit, distinct_trees, True)
+        return _screen(source, base, heads, rows, limit, distinct_trees, True, joint)
     except BatchUnavailable:
         # Discard every streamed decision, including any used to skip a pair.
         print("rank: retrying merge controls individually", file=sys.stderr)
-        return _screen(source, base, heads, rows, limit, distinct_trees, False)
+        return _screen(source, base, heads, rows, limit, distinct_trees, False, joint)
 
 
-def _screen(source, base, heads, rows, limit, distinct_trees, batch):
+def _screen(source, base, heads, rows, limit, distinct_trees, batch, joint=False):
     decisions = {}
     selected = []
     stacked = []
@@ -201,17 +234,27 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
         if distinct_trees:
             baseline = git(repo, "rev-parse", base + "^{tree}").stdout.strip()
 
-        def merge_tree(left, right):
+        def merge_tree(left, right, conflicts=None):
             nonlocal check
             if batch:
                 if check is None:
                     check = stack.enter_context(batch_controls(repo))
+                if conflicts is not None:
+                    return check(left, right, conflicts)
                 return check(left, right)
+            if conflicts is not None:
+                return joint_control(repo, left, right, conflicts)
             result = git(repo, "merge-tree", "--write-tree", left, right, check=False)
             if result.returncode == 1:
                 return None
             result.check_returncode()
             return result.stdout.strip()
+
+        def control_commit(a):
+            with commit_locks[a]:
+                if a not in commits:
+                    commits[a] = combined_commit(repo, base, heads[a], trees[a])
+                return commits[a]
 
         def repeated_control(i, j, merge):
             # An apparently empty merge still changes ancestry. Confirm both
@@ -220,11 +263,7 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
                 i, j = j, i
             expected = trees[j]
             for a, b in ((i, j), (j, i)):
-                with commit_locks[a]:
-                    if a not in commits:
-                        commits[a] = combined_commit(repo, base, heads[a], trees[a])
-                    commit = commits[a]
-                if merge(commit, heads[b]) != expected:
+                if merge(control_commit(a), heads[b]) != expected:
                     return None
             return dict(pair=sorted([i, j]), control=j, tree=expected)
 
@@ -279,7 +318,29 @@ def _screen(source, base, heads, rows, limit, distinct_trees, batch):
             while pending:
                 finish_oldest()
             selected = [row for row in selected if row is not None]
+        if joint:
+            # Keep the original budget. A collision is a useful result and
+            # must not cause a lower-ranked build to enter the queue instead.
+            ready, issues = [], []
+            for row in selected:
+                i, j = row["pair"]
+                orders = []
+                for a, b in ((i, j), (j, i)):
+                    paths = []
+                    tree = merge_tree(control_commit(a), heads[b], paths)
+                    orders.append(dict(order=[a, b], tree=tree, conflicts=paths))
+                first, second = (o["tree"] for o in orders)
+                if first is not None and first == second:
+                    ready.append(dict(row, joint_tree=first))
+                else:
+                    reason = (
+                        "conflict" if None in (first, second) else "order-sensitive"
+                    )
+                    issues.append(dict(row, reason=reason, orders=orders))
+            selected = ready
     report = dict(candidates=selected, stacked=stacked, controls=decisions)
+    if joint:
+        report["joint_issues"] = issues
     if distinct_trees:
         report["repeated_controls"] = repeats
     return report
@@ -364,7 +425,14 @@ def main():
         action="store_true",
         help="with --screen, omit source-only pairs repeating one control in both orders",
     )
+    parser.add_argument(
+        "--joint",
+        action="store_true",
+        help="screen both merge orders before queuing speculative pairs",
+    )
     args = parser.parse_args()
+    if args.joint and not args.screen:
+        parser.error("--joint needs --screen")
     if args.distinct_trees and not args.screen:
         parser.error("--distinct-trees needs --screen")
     if not 2 <= len(args.heads) <= 128 or args.top < 1:
@@ -379,7 +447,7 @@ def main():
     changes = collect(args.repo, pairs, args.language, not args.no_index)
     rows = rank(changes)
     report = (
-        screen(args.repo, base, heads, rows, args.top, args.distinct_trees)
+        screen(args.repo, base, heads, rows, args.top, args.distinct_trees, args.joint)
         if args.screen
         else dict(candidates=rows[: args.top])
     )
