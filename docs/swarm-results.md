@@ -1,5 +1,7 @@
 # What work can a swarm safely skip?
 
+[Live queue observations and the cost of clean checks](swarm-live.md)
+
 Three authors each reserve two units of a five-unit budget. Every change
 passes in isolation. Every pair passes too. Only compiling all three together
 exposes the failure. One author reduces their reservation to one unit.
