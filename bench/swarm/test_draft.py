@@ -275,6 +275,15 @@ class Draft(unittest.TestCase):
             xml.replace(
                 "</Results>", '<TestResultAggregation outcome="Failed"/></Results>'
             ),
+            xml.replace(
+                "</ResultSummary>",
+                '<RunInfos><RunInfo outcome="Error"/></RunInfos></ResultSummary>',
+            ),
+            xml.replace(
+                'outcome="Passed"/>',
+                'outcome="Passed"><Output><ErrorInfo/></Output></UnitTestResult>',
+                1,
+            ),
             xml.replace('executionId="y"', 'executionId="x"'),
             xml.replace("S.M(2)", "S.M(3)"),
             xml.replace('className="S"', 'className="T"'),
