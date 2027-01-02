@@ -163,6 +163,9 @@ per test definition. Each result must match its definition, execution ID
 and display name. CAT resolves each distinct assembly path once per report.
 A second summary, a missing result, an unsupported aggregate or a nonzero
 abort count makes the observation inconclusive for everyone sharing it.
+Warnings alone are allowed. A passing result with error details or an
+all-pass report with a run error cannot supply a shared pass. Named failures
+still count as failures when VSTest also reports a run error.
 Use a separate reviewed inventory for parameterized tests as described below.
 
 ```sh

@@ -169,6 +169,8 @@ def dotnet_rows(trx, artifact, code, cases=None):
     for test in entries(results, "UnitTestResult"):
         definition = pending.pop(test.get("testId"), None)
         status = test.get("outcome")
+        if status == "Passed" and test.find("{*}Output/{*}ErrorInfo") is not None:
+            raise ValueError("passing test contains error details")
         if (
             definition is None
             or definition[1:] != (test.get("testName"), test.get("executionId"))
@@ -180,6 +182,16 @@ def dotnet_rows(trx, artifact, code, cases=None):
     if pending:
         raise ValueError("missing test results")
     failed = sum(not ok for _, ok in rows)
+    # VSTest also writes run errors for ordinary failed tests. Keep their
+    # named failures, but never turn an error into an all-clear.
+    if not failed and (
+        summary.find("{*}Output/{*}ErrorInfo") is not None
+        or any(
+            info.get("outcome") not in ("Warning", "Passed", "Completed")
+            for info in summary.findall("{*}RunInfos/{*}RunInfo")
+        )
+    ):
+        raise ValueError("passing run contains error details")
     expected = dict(
         total=len(rows), executed=len(rows), passed=len(rows) - failed, failed=failed
     )
