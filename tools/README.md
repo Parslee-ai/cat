@@ -480,6 +480,30 @@ to the individual branch and needs separate attention. A `clean` control
 only describes Git's merge result. Untested controls are absent. Recheck
 the selected pairs using the ordinary observer and an independent oracle.
 
+### Check both merge orders before scheduling a build
+
+```sh
+python3 tools/rank.py rust --repo /path/to/project --base origin/main \
+  --head topic-one --head topic-two --head topic-three --screen --joint --top 2
+```
+
+Use `csharp` for C#. With `--joint`, CAT takes the same ranked shortlist
+and merges each pair in both orders onto the pinned base in scratch.
+Only pairs producing the same clean tree in both orders stay in
+`candidates`. Their `joint_tree` identifies the tree to check. The
+`joint_issues` array carries the original ranking fields and both orders,
+each with a tree or null and any paths reported by Git. A `conflict`
+means at least one order failed to merge. An `order-sensitive` pair
+produces two different clean trees. Show those issues to the owners
+before requesting speculative builds. Each issue consumes one of the
+`--top` slots. CAT does not refill the budget.
+
+Read both arrays. A collision can require reconciling two changes in
+one function, even when both branches merge cleanly into main alone.
+Recheck live refs and the intended landing order before acting. Keep
+independent branch checks and required integration gates. Equal trees
+give no assurance that the combination compiles or behaves correctly.
+
 ## Check staged work before submission
 
 A host can check two to eight participating worktrees from one trusted local
