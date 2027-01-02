@@ -426,9 +426,14 @@ Mac shared with other work:
 | After | 98, 104, 117 s | **104 s** |
 
 - All six runs printed the same output, every test name and filter included.
+- **It did not make that build finish sooner.** The tests were still compiling for more than
+  three minutes after the list was ready. An earlier build, before the change, had almost three
+  minutes to spare too. There it frees a build machine for a few minutes, no more.
 - **In the real build** that step took 88 s. The nearest earlier build took 257 s, but
   chose 5,278 classes for a different change. The Mac's times are not the build machine's,
   so neither pair gives the exact saving there.
+- **Where it should save waiting** is a run that chooses tests and then runs them itself, as
+  agents do on this Mac. That has not been timed in real use yet.
 - **Large changes gain most.** Of the 26 earlier builds that we could time, 23 chose fewer
   than 600 classes, in 15 to 61 s. They have less to gain.
 - **What this is not:** one change and one real build. It makes choosing the tests faster, not
