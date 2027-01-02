@@ -700,6 +700,59 @@ Path("out/old").touch()
             [r.get("attempt") for r in rows], ["0", "0", None, None, "4", "5", "6", "7"]
         )
 
+    def test_joint_failure_blocks_every_member_but_not_an_independent_check(self):
+        joint = dict(joint_group="preview")
+        rows = self.invoke(
+            ["isolated", "broken", "isolated", "isolated", "isolated"],
+            1,
+            pins=[
+                joint,
+                joint,
+                dict(joint, tests=["broken", "isolated"]),
+                dict(share_group="preview"),
+                {},
+            ],
+        )
+        for row in rows[:3]:
+            self.assertEqual(row["attempt"], "0")
+            self.assertEqual(row["joint_tests"], ["isolated", "broken"])
+            self.assertEqual(row["status"], "failed")
+            self.assertEqual(row["failed"], ["broken"])
+        for row in rows[3:]:
+            self.assertEqual(row["status"], "observed-pass")
+            self.assertNotIn("joint_tests", row)
+
+    def test_expired_joint_caller_cannot_remove_fixed_obligation(self):
+        group = dict(joint_group="preview")
+        rows = self.invoke(
+            ["broken", "isolated", "broken"],
+            2,
+            BUILD + MOVE,
+            [dict(self.branch(), **group), group, group],
+        )
+        self.assertEqual([r["status"] for r in rows], ["stale", "failed", "failed"])
+        self.assertEqual([r["attempt"] for r in rows[1:]], ["1", "1"])
+        self.assertEqual(rows[1]["joint_tests"], ["isolated", "broken"])
+
+    def test_joint_missing_and_mutation_withhold_every_pass(self):
+        rows = self.invoke(
+            ["isolated", "absent", "isolated", "changes"],
+            2,
+            pins=[dict(joint_group=g) for g in ("a", "a", "b", "b")],
+        )
+        self.assertEqual(
+            [r["status"] for r in rows], ["inconclusive"] * 2 + ["stale"] * 2
+        )
+
+    def test_invalid_joint_requests_stop_before_build(self):
+        for pin in [
+            dict(joint_group=""),
+            dict(joint_group=True),
+            dict(joint_group="one", share_group="two"),
+        ]:
+            self.assertEqual(self.invoke(["isolated"], 2, pins=[pin]), [])
+        self.assertFalse((self.root / "count").exists())
+
     def test_shared_failure_and_incomplete_evidence_remain_visible(self):
         rows = self.invoke(
             ["broken", "broken", "absent", "absent", "changes", "changes"],

@@ -26,11 +26,14 @@ def requests(data, follow=None, open_pr=None):
     for item in data:
         if not isinstance(item, dict):
             raise ValueError("expected a request")
-        if "share_group" in item and (
-            not isinstance(item["share_group"], str)
-            or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", item["share_group"])
-        ):
-            raise ValueError("expected a nonempty test sharing group")
+        if "share_group" in item and "joint_group" in item:
+            raise ValueError("choose exact sharing or a joint verdict")
+        for field in ("share_group", "joint_group"):
+            if field in item and (
+                not isinstance(item[field], str)
+                or not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", item[field])
+            ):
+                raise ValueError("expected a nonempty test sharing group")
         if "pr_head" in item and (
             not open_pr
             or not isinstance(item["pr_head"], str)
@@ -38,7 +41,7 @@ def requests(data, follow=None, open_pr=None):
             or item.get("head", item["pr_head"]) != item["pr_head"]
         ):
             raise ValueError("expected the requested PR head and --open-pr")
-        extra = set(item) - {"id", "tests", "share_group", "pr_head"}
+        extra = set(item) - {"id", "tests", "share_group", "joint_group", "pr_head"}
         if not {"id", "tests"} <= set(item):
             raise ValueError("expected id and tests")
         if extra and (
@@ -232,9 +235,17 @@ def check_group(args, digest, group):
     # leader owns the observation or supplies another request's branch pins.
     current, results = local_admission(args, group)
     if current:
-        evidence = observe(args, digest, current[0]["tests"])
-        if "share_group" in current[0]:
-            evidence["attempt"] = current[0]["id"]
+        first = current[0]
+        if "joint_group" in first:
+            # Only live obligations contribute. A peer failure blocks the
+            # entire joint verdict, even for callers with disjoint names.
+            names = list(dict.fromkeys(n for item in current for n in item["tests"]))
+            evidence = observe(args, digest, names)
+            evidence.update(attempt=first["id"], joint_tests=names)
+        else:
+            evidence = observe(args, digest, first["tests"])
+            if "share_group" in first:
+                evidence["attempt"] = first["id"]
         results.extend((item, dict(**item, **evidence)) for item in current)
     return results
 
@@ -392,11 +403,12 @@ def run(args, command, items):
         raise ValueError("build did not produce the requested executable")
     groups = {}
     for item in ready:
-        key = (
-            (item["share_group"], tuple(item["tests"]))
-            if "share_group" in item
-            else item["id"]
-        )
+        if "joint_group" in item:
+            key = ("joint", item["joint_group"])
+        elif "share_group" in item:
+            key = ("exact", item["share_group"], tuple(item["tests"]))
+        else:
+            key = item["id"]
         groups.setdefault(key, []).append(item)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         jobs = [

@@ -733,6 +733,43 @@ pins separately before running and again before returning a pass. A stale
 caller can drop out while a fixed caller still gets the observation. Count
 one observation per attempt, even when several callers receive it.
 
+### Give overlapping requests one joint verdict
+
+Use `joint_group` only when everyone wants the **same verdict on the whole
+selection**. The tests must be deterministic, independent of order and safe
+in one process. Each caller accepts the same timeout and may have to wait
+for a slower peer. Ordinary requests and `share_group` keep their existing
+semantics. A request cannot use both fields.
+
+```json
+[
+  {"id":"author","tests":["parse","format"],"joint_group":"preview"},
+  {"id":"peer","tests":["format","render"],"joint_group":"preview"},
+  {"id":"combined","tests":["render","roundtrip"],"joint_group":"preview"}
+]
+```
+
+After admission CAT requests each distinct name once in one private copy.
+All three responses retain the requested `tests`, the full `joint_tests`
+selection and one `attempt` ID. A failing `roundtrip` blocks all three
+callers, including the two that never requested it. Missing or ambiguous
+results withhold every pass. The attempt ID alone cannot prove execution.
+Count a shared failure or pass once.
+
+Supply the combined-tree checks separately as a fixed request like
+`combined` above. CAT cannot infer those checks from the authors' lists.
+An expired author can leave before execution, taking any names requested
+only by that author. A fixed obligation stays. Each branch pin is checked
+again before delivering a pass. Keep release checks independent.
+
+Use a single frozen, self-contained build. A copied binary can read the
+wrong checkout through an embedded path such as C# `CallerFilePath` or
+Rust `env!("CARGO_MANIFEST_DIR")`. Before admitting a suite, change a
+required runtime input in a disposable recipient and compare with a fresh
+build. Reject sharing if the transferred run misses a failure or depends on
+the producer's tree. Matching digests and passing clean tests alone cannot
+establish that the same inputs were read.
+
 ### Drop obsolete requests before compilation
 
 A detached merge checkout can stay unchanged long after its author has
