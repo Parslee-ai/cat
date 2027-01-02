@@ -258,13 +258,23 @@ class Draft(unittest.TestCase):
 </Results><ResultSummary outcome="Completed"><Counters total="2" executed="2" passed="2" failed="0"/></ResultSummary></TestRun>"""
         path = self.path / "run.trx"
         path.write_text(xml)
-        self.assertEqual(dotnet_rows(path, self.file, 0, cases), [("S.M", True)] * 2)
+        with patch.object(
+            Path, "resolve", autospec=True, side_effect=Path.resolve
+        ) as resolve:
+            self.assertEqual(
+                dotnet_rows(path, self.file, 0, cases), [("S.M", True)] * 2
+            )
+            resolve.assert_called_once_with(self.file)
         with self.assertRaises(ValueError):
             dotnet_rows(path, self.file, 0)
         with self.assertRaises(ValueError):
             dotnet_rows(path, self.file, 0, {"a": cases["a"]})
         for bad in [
             xml.replace('testId="a"', 'testId="b"'),
+            xml.replace(str(self.file), str(self.path / "other.dll"), 1),
+            xml.replace(
+                "</Results>", '<TestResultAggregation outcome="Failed"/></Results>'
+            ),
             xml.replace('executionId="y"', 'executionId="x"'),
             xml.replace("S.M(2)", "S.M(3)"),
             xml.replace('className="S"', 'className="T"'),
@@ -286,10 +296,10 @@ class Draft(unittest.TestCase):
         )
 
     def test_trx(self):
-        xml = f"""<TestRun><TestDefinitions><UnitTest id="one">
+        xml = f"""<TestRun><TestDefinitions><UnitTest id="one" name="Sample.Peer"><Execution id="x"/>
         <TestMethod codeBase="{self.file}" className="Sample" name="Peer"/>
         </UnitTest></TestDefinitions>
-        <Results><UnitTestResult testId="one" outcome="Failed" testName="Sample.Peer"/></Results>
+        <Results><UnitTestResult executionId="x" testId="one" outcome="Failed" testName="Sample.Peer"/></Results>
         <ResultSummary outcome="Failed"><Counters total="1" executed="1" passed="0" failed="1"/></ResultSummary></TestRun>"""
         trx = self.path / "result.trx"
         trx.write_text(xml)

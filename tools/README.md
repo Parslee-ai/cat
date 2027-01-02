@@ -158,6 +158,13 @@ working directory, configuration and trust scope. Supply a dedicated folder
 with the executable and its dependencies. Use Rust libtest or a VSTest
 assembly. The artifact path is relative to that folder.
 
+For C#, use a flat TRX report with a single summary and one execution ID
+per test definition. Each result must match its definition, execution ID
+and display name. CAT resolves each distinct assembly path once per report.
+A second summary, a missing result, an unsupported aggregate or a nonzero
+abort count makes the observation inconclusive for everyone sharing it.
+Use a separate reviewed inventory for parameterized tests as described below.
+
 ```sh
 python3 tools/admit.py rust /tmp/my-bundle test-binary --jobs 2
 python3 tools/admit.py csharp /tmp/my-release Tests.dll --jobs 2 --limit 4
