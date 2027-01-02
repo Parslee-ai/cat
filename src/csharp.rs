@@ -324,8 +324,12 @@ pub fn read(text: &str) -> File {
                         file.reflects = true;
                     }
                     "Assembly" | "Module" if member && at >= 2 => inspect(&tokens, at, &mut file),
-                    // `GetExecutingAssembly()`, `FromAssemblyOf<X>()` and the like.
-                    _ if name.contains("Assembl") && (mark(after, b'(') || mark(after, b'<')) => {
+                    // `GetExecutingAssembly()`, `FromAssemblyOf<X>()` and the like, but not
+                    // a method of that kind of name being declared: its body is read too.
+                    _ if name.contains("Assembl")
+                        && word(before) != Some("void")
+                        && (mark(after, b'(') || mark(after, b'<')) =>
+                    {
                         let close = if mark(after, b'(') { b')' } else { b'>' };
                         let named: Vec<String> = tokens[at + 2..]
                             .iter()
@@ -574,6 +578,27 @@ mod tests {
             let file = read(&format!("class A {{ void M() {loads} }}"));
             assert!(!file.reflects, "{loads}");
         }
+        // A whole file of this shape stopped every slice in one project.
+        let preload = read(
+            r#"using System.Reflection;
+            namespace N;
+            internal static class Preload
+            {
+                [ModuleInitializer]
+                internal static void LoadEveryAssemblyFirst()
+                {
+                    var trusted = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
+                    foreach (var path in trusted.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                        Assembly.Load(AssemblyName.GetAssemblyName(path));
+                }
+            }"#,
+        );
+        assert!(preload.global && !preload.reflects);
+        assert_eq!(preload.inspects, set(&["path"]));
+        assert!(
+            read("class A { void ScanAssembly() { x = Assembly.GetExecutingAssembly(); } }")
+                .reflects
+        );
         for asks in [
             "{ var a = (object)Assembly.Load(name); }",
             "{ return Assembly.Load(name); }",
