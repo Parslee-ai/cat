@@ -186,6 +186,33 @@ class VSTest(unittest.TestCase):
                 self.assertEqual(row["status"], "failed")
                 self.assertEqual(row["failed"], [broken[0]])
 
+            # A fixed integrated check adds a failure absent from both
+            # authors. Its overlapping name must execute only once.
+            args.root = root / "joint"
+            read = "Fixture.ReadTests.Reads"
+            requests = build_once.requests(
+                [
+                    dict(id="a", tests=[read], joint_group="draft"),
+                    dict(id="b", tests=[write[0]], joint_group="draft"),
+                    dict(
+                        id="combined", tests=[write[0], broken[0]], joint_group="draft"
+                    ),
+                ]
+            )
+            with patch.object(
+                build_once.exact, "execute", wraps=build_once.exact.execute
+            ) as execute:
+                results = list(
+                    build_once.run(args, ["cp", "-R", dll.parent, args.root], requests)
+                )
+            self.assertEqual(execute.call_count, 1)
+            self.assertEqual(execute.call_args.args[2], [read, write[0], broken[0]])
+            self.assertEqual({r["id"] for r in results}, {"a", "b", "combined"})
+            for row in results:
+                self.assertEqual(row["attempt"], "a")
+                self.assertEqual(row["status"], "failed")
+                self.assertEqual(row["failed"], [broken[0]])
+
             # Close the author's branch while the build is queued. The
             # independent reviewer still needs that exact failing assembly.
             self.check_queued_review(root, dll.name, broken[0])
