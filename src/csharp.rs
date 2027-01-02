@@ -318,7 +318,7 @@ pub fn read(text: &str) -> File {
                     "Load" | "LoadFrom" | "LoadFile"
                         if member && at >= 2 && word(tokens.get(at - 2)) == Some("Assembly") =>
                     {
-                        file.reflects = true;
+                        file.reflects |= !discarded(&tokens, at);
                     }
                     "GetType" if member && at >= 2 && word(tokens.get(at - 2)) == Some("Type") => {
                         file.reflects = true;
@@ -357,6 +357,38 @@ fn acts_unnamed(attribute: &str) -> bool {
 /// on their own and say which assembly it is.
 fn of_type(tokens: &[Token], at: usize) -> bool {
     at >= 2 && matches!(word(tokens.get(at - 2)), Some("Assembly" | "Module"))
+}
+
+/// Whether `Assembly.Load(...)` is a whole statement. It then only loads, and
+/// nothing is asked of what it returned.
+fn discarded(tokens: &[Token], at: usize) -> bool {
+    let close = |open: usize| {
+        let mut depth = 0;
+        (open..tokens.len()).find(|at| {
+            depth += i32::from(mark(tokens.get(*at), b'('));
+            depth -= i32::from(mark(tokens.get(*at), b')'));
+            depth == 0
+        })
+    };
+    if !mark(tokens.get(at + 1), b'(')
+        || !close(at + 1).is_some_and(|end| mark(tokens.get(end + 1), b';'))
+    {
+        return false;
+    }
+    let Some(before) = at.checked_sub(3) else {
+        return false;
+    };
+    // `foreach (...) Assembly.Load(x);`, but not the cast in `y = (T)Assembly.Load(x);`.
+    let loop_header = || {
+        (0..before)
+            .rev()
+            .filter(|open| mark(tokens.get(*open), b'('))
+            .find(|open| close(*open) == Some(before))
+            .and_then(|open| word(tokens.get(open.checked_sub(1)?)))
+            .is_some_and(|name| matches!(name, "foreach" | "for" | "while" | "if"))
+    };
+    matches!(tokens.get(before), Some(Token::Mark(b';' | b'{' | b'}')))
+        || mark(tokens.get(before), b')') && loop_header()
 }
 
 /// `typeof(X).Assembly` looks at the assembly holding X, and any other
@@ -533,6 +565,27 @@ mod tests {
         ] {
             let file = read(&format!("class A {{ {harmless}; }}"));
             assert!(!file.reflects && file.inspects.is_empty(), "{harmless}");
+        }
+        for loads in [
+            "{ Assembly.Load(name); }",
+            "{ a(); Assembly.LoadFrom(Path.Combine(a, b)); }",
+            "{ foreach (var p in a.Split(c)) Assembly.Load(AssemblyName.GetAssemblyName(p)); }",
+        ] {
+            let file = read(&format!("class A {{ void M() {loads} }}"));
+            assert!(!file.reflects, "{loads}");
+        }
+        for asks in [
+            "{ var a = (object)Assembly.Load(name); }",
+            "{ return Assembly.Load(name); }",
+            "{ Assembly.Load(name).GetName(); }",
+            "{ Assembly.Load(name)?.Scan(); }",
+            "{ Use(Assembly.Load(name)); }",
+            "{ foreach (var t in Assembly.Load(name).Scan()) a(); }",
+            "=> Assembly.Load(name);",
+            "{ foreach (var p in b) Assembly.Load(p); AppDomain.CurrentDomain.GetAssemblies(); }",
+        ] {
+            let file = read(&format!("class A {{ object M() {asks} }}"));
+            assert!(file.reflects, "{asks}");
         }
         let file = read("class A { x = typeof(N.Program).Assembly; }");
         assert_eq!(
