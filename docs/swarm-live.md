@@ -103,6 +103,10 @@ and early diagnostic, including attempts that end before any test runs.
 
 ## Decision and next measurement
 
+[Delivery follow-up](swarm-delivery.md) traces test additions on main,
+checks the published results and estimates how much of the observed
+timeline two local optimizations could affect.
+
 Keep the narrow C# check under observation. Review its first week for
 early rejections, missed registrations, false blocks, probe cost and
 repairs. If there is no use, revisit the candidate before expanding it.
