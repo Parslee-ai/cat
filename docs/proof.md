@@ -409,6 +409,46 @@ It has a cost: in Claude Code's auto mode, calls sent in the same turn as a rewr
 were refused once and had to be sent again. Of 290 earlier commands that it would rewrite, 27
 shared their turn.
 
+### The hook on current code, 2 January 2027
+
+**Its first real use saved nothing.** At 07:14 UTC on 2 January the hook rewrote another
+session's command, and the slice ran it as it was, in 404 s. That project had gained a file that
+loads assemblies, and `cat-tool` took it for a test that looks through them all. We had tried the
+hook on an older copy of the same repository, where the file did not exist. #110 fixed it, and the
+fixed version has been installed on this Mac since 11:11 UTC on 2 January.
+
+That agent's command was then replayed on a private copy of the code it had run on. It names 61
+tests, and the slice compiled 24 of 6,730 test files:
+
+| Before the run | `dotnet test --filter` | with `cat-tool slice` |
+|---|---|---|
+| A test edited | 585 s | 319 s |
+| A test edited again | 180 s | 77 s |
+| A fault planted in the application, caught both ways | 287 s | 189 s |
+| The fault taken out | 115 s | 94 s |
+
+The installed version was then tried on that day's code, with the command exactly as the hook
+writes it. It names 21 tests in one class, and the slice compiled 10 of 6,732 files. Each run
+followed a small edit to that class:
+
+| Pair | Order | `dotnet test --filter` | with `cat-tool slice` |
+|---|---|---|---|
+| 1 | slice first | 349 s | 64 s |
+| 2 | plain first | 437 s | 42 s |
+| 3 | plain first | 241 s | 26 s |
+
+- All 21 tests passed in every run.
+- The Mac was busy with other work, and its load ranged from 34 to 99. Read the direction, not
+  the exact ratio.
+- The edits were added comments. This table says nothing about catching faults. The one above does,
+  for one fault.
+- The first slice after moving to new code took 348 s, because the application had to be built too.
+- **In a second, smaller C# repository it made no real difference.** After application edits, six
+  runs each way had medians of about 52 s with a slice and 55 s without. Both ways caught the
+  planted fault, three times out of three.
+- **What is missing is use.** These are our own runs. No other session's command has been narrowed
+  yet, so this does not show that agents wait less.
+
 ### Choosing C# tests, 1 January 2027
 
 This one is not `cat-tool`. Looking for lost time in a private C# repository, this work found
