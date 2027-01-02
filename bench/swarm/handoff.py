@@ -42,6 +42,8 @@ def context():
     return dict(
         commit=output("git", "rev-parse", "HEAD"),
         system=platform.system(),
+        image_os=os.getenv("ImageOS"),
+        image_version=os.getenv("ImageVersion"),
         arch=platform.machine(),
         rust=output("rustc", "-Vv"),
         sdk=output("dotnet", "--version"),
@@ -52,9 +54,15 @@ def context():
     )
 
 
-def build(language, dest):
+def build(language, dest, phase):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)
+
+        def run(command):
+            subprocess.run(
+                command, cwd=source, timeout=180, check=True, stdout=sys.stderr
+            )
+
         if language == "rust":
             dest.mkdir()
             original = (ROOT / "src/csharp.rs").read_text()
@@ -75,8 +83,16 @@ fn combined() {
             ]
         else:
             write_fixture(source)
-            cmd = ["dotnet", "build", "--disable-build-servers", "-o", dest]
-        subprocess.run(cmd, cwd=source, timeout=180, check=True, stdout=sys.stderr)
+            measure(language, phase + "-restore", lambda: run(["dotnet", "restore"]))
+            cmd = [
+                "dotnet",
+                "build",
+                "--no-restore",
+                "--disable-build-servers",
+                "-o",
+                dest,
+            ]
+        measure(language, phase + "-build", lambda: run(cmd))
     # Actions artifacts restore ordinary files as 0644 and directories as 0755.
     for path in dest.rglob("*"):
         if path.is_symlink():
@@ -131,7 +147,7 @@ def check(language, src, expected, *, producer=False):
 def produce(folder, machine, lang):
     manifest = dict(context=context(), machine=machine, language=lang)
     dst = folder / lang
-    measure(lang, "build", lambda: build(lang, dst))
+    build(lang, dst, "producer")
     key = measure(lang, "fingerprint", lambda: fingerprint(dst))
     measure(lang, "producer", lambda: check(lang, dst, key, producer=True))
     manifest["bundle"] = key
@@ -168,7 +184,7 @@ def receive(folder, expected, machine, lang):
         else:
             raise ValueError("incomplete transfer accepted")
         fresh = private / "fresh"
-        measure(lang, "fresh-build", lambda: build(lang, fresh))
+        build(lang, fresh, "fresh")
         new_key = measure(lang, "fresh-fingerprint", lambda: fingerprint(fresh))
         actual = measure(lang, "fresh-test", lambda: check(lang, fresh, new_key))
         if got != actual:
@@ -181,6 +197,8 @@ if __name__ == "__main__":
         Path("/proc/sys/kernel/random/boot_id").read_bytes()
     ).hexdigest()
     target = Path(os.environ["RUNNER_TEMP"]).resolve() / "handoff"
+    if not os.getenv("ImageOS") or not os.getenv("ImageVersion"):
+        raise ValueError("missing hosted runner image identity")
     lang = os.environ["LANGUAGE_UNDER_TEST"]
     if lang not in SUITES:
         raise ValueError("unsupported test suite")

@@ -639,14 +639,15 @@ with a fresh local build. The experiment always pays for both builds.
 
 Only the same workflow run can supply the expected manifest digest through
 the producer job output. The receiver checks the checkout commit, runtime
-versions, OS and architecture, distinct Linux boot identities, and all
+versions, runner image, architecture, distinct Linux boot identities and all
 bundle paths, modes and bytes. A boot identity distinguishes VMs, not
 physical hosts. The two jobs trust the same reviewed source, dependencies
 and runner service. This is a controlled transfer test, not permission to
 execute third-party artifacts or replace an independent gate. A missing job
 output or failed transfer must leave the comparison incomplete.
 
-Compare upload and download steps with the fresh build time. Also count
+Compare upload and download steps with the fresh build time. Both C#
+builds use `--no-restore` and record NuGet restore separately. Also count
 job admission, setup, checking the manifest and executing the selection.
 The fresh run follows the transfer, so test hosts and filesystem caches
 may already be warm. Report the two languages separately. The JSON lines

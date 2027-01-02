@@ -12,7 +12,7 @@ class Handoff(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve()
 
-            def fake_build(language, dest):
+            def fake_build(language, dest, phase):
                 dest.mkdir()
                 (dest / "lexer").write_bytes(b"executable")
                 (dest / "dependency").write_bytes(b"context")
@@ -30,9 +30,13 @@ class Handoff(unittest.TestCase):
                 ]:
                     with self.assertRaises(ValueError):
                         handoff.receive(folder, key, machine, language)
-                context.return_value = {"commit": "new"}
-                with self.assertRaises(ValueError):
-                    handoff.receive(folder, digest, "B", "rust")
+                for change in (
+                    {"commit": "new"},
+                    {"commit": "base", "image_version": "new"},
+                ):
+                    context.return_value = change
+                    with self.assertRaises(ValueError):
+                        handoff.receive(folder, digest, "B", "rust")
                 context.return_value = {"commit": "base"}
                 (folder / "rust/dependency").write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "bundle mismatch"):
