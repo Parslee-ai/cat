@@ -391,11 +391,48 @@ command of the two agents that build CAT naming that checkout were left out.
 - **What this is not:** the checks are only a part of that gate, one repository
   and one day. It does not show that agents finish more work.
 
-`cat-tool hook` has been on for the Claude sessions of this Mac since 13:45 UTC on
-1 January. Two hours later it had not yet met a test it could narrow. There is no
-saving to report from it. It has a cost: in Claude Code's auto mode, calls sent in
-the same turn as a rewritten command were refused once and had to be sent again. Of 290
-earlier commands that it would rewrite, 27 shared their turn.
+### The hook for C#: on, off for a fault, on again
+
+`cat-tool hook` was turned on for the Claude sessions of this Mac at 13:45 UTC on
+1 January and off again about three hours later. **We found a fault in it ourselves.** After
+a slice, the ordinary test assembly is still the old one, so a later `dotnet test --no-build`
+could pass on old code. No other session's command had been rewritten by then, so it misled
+nobody.
+
+Since #91 a slice makes such a run fail, and says why, until an ordinary build has run. That
+held on private copies of two C# repositories with a planted fault, a compile error and a
+Release build that was not remade. Running a test DLL directly is not covered. The fixed hook
+has been on since 22:47 UTC on 1 January. It has no saving to report until other sessions meet
+tests it can narrow.
+
+It has a cost: in Claude Code's auto mode, calls sent in the same turn as a rewritten command
+were refused once and had to be sent again. Of 290 earlier commands that it would rewrite, 27
+shared their turn.
+
+### Choosing C# tests, 1 January 2027
+
+This one is not `cat-tool`. Looking for lost time in a private C# repository, this work found
+that the script choosing which tests a change needs searched a whole project again for each
+partial test class. The names it was choosing did not depend on that search. Leaving it out is a
+small change, and it went live there on 1 January.
+
+Its first use on C# source changes was a production build of other people's work, six pull requests
+together. The same change was then replayed on a private copy, old and new script in turn, on one
+Mac shared with other work:
+
+| Choosing 4,050 test classes | Runs | Median |
+|---|---|---|
+| Before | 500, 527, 552 s | **527 s** |
+| After | 98, 104, 117 s | **104 s** |
+
+- All six runs printed the same output, every test name and filter included.
+- **In the real build** that step took 88 s. The nearest earlier build took 257 s, but
+  chose 5,278 classes for a different change. The Mac's times are not the build machine's,
+  so neither pair gives the exact saving there.
+- **Large changes gain most.** Of the 26 earlier builds that we could time, 23 chose fewer
+  than 600 classes, in 15 to 61 s. They have less to gain.
+- **What this is not:** one change and one real build. It makes choosing the tests faster, not
+  running them.
 
 ## Left out
 
